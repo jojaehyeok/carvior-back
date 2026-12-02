@@ -15,6 +15,19 @@ export class Booking {
   @Column({ type: 'varchar', nullable: true })
   assignedDriverName: string | null;
 
+  // 이 건에 대해 발주사에게 "더" 받을 금액(VAT포함, 원) — 주차비·톨비 같은 실비 재청구용.
+  //
+  // companyBillingAmount(단가 덮어쓰기)와는 다르다. 그쪽은 77,000을 통째로 다른 금액으로
+  // 바꾸는 칸이라, 4,500원을 더 받으려면 사람이 77,000+4,500을 계산해서 적어야 했다.
+  // 이 칸은 그냥 더한다 — 적은 금액이 그 건 청구액에 붙는다.
+  // (VAT는 단가와 똑같이 총액에서 역산된다 — 4,500을 적으면 발주사는 4,500원을 더 낸다.)
+  @Column({ type: 'int', nullable: true })
+  companyExtraCharge: number | null;
+
+  // 무엇에 대한 추가 청구인지 — 발주사가 "이 돈 뭐냐"고 물을 때 답할 근거다.
+  @Column({ type: 'varchar', nullable: true })
+  companyExtraChargeMemo: string | null;
+
   // 접수는 받았지만 방문 일정이 확정되지 않은 건.
   //
   // 담당 지역 평가사가 없거나 희망 날짜가 다 찼을 때, 접수를 막고 돌려보내면 손님은
