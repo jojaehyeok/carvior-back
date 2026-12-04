@@ -7,6 +7,7 @@ import { BookingsModule } from './bookings/bookings.module';
 import { ReportsModule } from './reports/reports.module';
 import { ReviewsModule } from './reviews/reviews.module';
 import { TradeReviewsModule } from './trade-reviews/trade-reviews.module';
+import { CarModelsModule } from './car-models/car-models.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Booking } from './bookings/entities/booking.entity';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -82,6 +83,7 @@ import { BankDepositsModule } from './bank-deposits/bank-deposits.module';
     ReportsModule,
     ReviewsModule,
     TradeReviewsModule,
+    CarModelsModule,
     ClassifyModule,
     BuyerRequestModule,
     BlurModule,

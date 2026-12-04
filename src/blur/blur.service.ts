@@ -52,7 +52,16 @@ export class BlurService implements OnModuleInit {
   // 방향이 정규화된(=올바르게 회전된) buffer를 그대로 전송 — URL로 다시 받으면
   // Python 쪽이 원본을 재요청해서 방향 보정 전 픽셀 기준으로 박스를 계산해버림.
   // 서버 Node 버전에 따라 전역 fetch/FormData/Blob이 없을 수 있어 http 모듈로 직접 multipart 조립.
-  private detectBoxesLocal(imageBuffer: Buffer, endpoint: string, label: string): Promise<Omit<Box, 'kind'>[]> {
+  //
+  // ⚠ ok 플래그가 핵심이다. 예전엔 감지기가 죽어도 빈 배열([])을 돌려줬는데,
+  //   그러면 "번호판이 없는 사진"과 "감지기가 꺼져서 못 찾은 사진"이 구별되지 않는다.
+  //   매물 등록(관리자가 눈으로 확인)에서는 그래도 됐지만, 공개 페이지에 자동으로 거는
+  //   사진에서는 그 순간부터 번호판이 그대로 인터넷에 올라간다. 그래서 둘을 나눈다.
+  private detectBoxesChecked(
+    imageBuffer: Buffer,
+    endpoint: string,
+    label: string,
+  ): Promise<{ ok: boolean; boxes: Omit<Box, 'kind'>[] }> {
     return new Promise((resolve) => {
       const boundary = `----carviorBoundary${Date.now()}${Math.random().toString(16).slice(2)}`;
       const head = Buffer.from(
@@ -79,27 +88,41 @@ export class BlurService implements OnModuleInit {
           res.on('end', () => {
             try {
               const json = JSON.parse(Buffer.concat(chunks).toString());
-              if (json.error) this.logger.warn(`[Blur] ${label} 감지 오류: ${json.error}`);
-              resolve(Array.isArray(json.boxes) ? json.boxes : []);
+              if (json.error) {
+                this.logger.warn(`[Blur] ${label} 감지 오류: ${json.error}`);
+                return resolve({ ok: false, boxes: [] });
+              }
+              resolve({ ok: true, boxes: Array.isArray(json.boxes) ? json.boxes : [] });
             } catch (e) {
               this.logger.error(`[Blur] ${label} 감지 응답 파싱 실패: ${(e as Error).message}`);
-              resolve([]);
+              resolve({ ok: false, boxes: [] });
             }
           });
         },
       );
       req.on('error', (e) => {
         this.logger.error(`[Blur] ${label} 감지 요청 실패: ${e.message}`);
-        resolve([]);
+        resolve({ ok: false, boxes: [] });
       });
       req.on('timeout', () => {
         this.logger.error(`[Blur] ${label} 감지 요청 타임아웃 (classify-api 과부하 의심)`);
         req.destroy();
-        resolve([]);
+        resolve({ ok: false, boxes: [] });
       });
       req.write(body);
       req.end();
     });
+  }
+
+  // 기존 호출부(매물 등록 블러)를 위한 래퍼 — 예전과 똑같이 실패를 빈 배열로 삼킨다.
+  // 동작을 바꾸지 않으려고 일부러 그대로 뒀다. 새 코드는 detectBoxesChecked를 쓸 것.
+  private async detectBoxesLocal(
+    imageBuffer: Buffer,
+    endpoint: string,
+    label: string,
+  ): Promise<Omit<Box, 'kind'>[]> {
+    const { boxes } = await this.detectBoxesChecked(imageBuffer, endpoint, label);
+    return boxes;
   }
 
   // 얼굴은 별도 학습 없이 공개 YOLOv8n(사람 클래스)로 감지 → 머리 부근만 좁혀서 blur 전용으로 처리
@@ -292,5 +315,75 @@ export class BlurService implements OnModuleInit {
     }
 
     return out;
+  }
+  // ── 공개 페이지(차 구경)용 사본 ────────────────────────────────────────
+  //
+  // blurPhotoUrls()와 두 가지가 결정적으로 다르다:
+  //   (1) 원본 키를 덮어쓰지 않고 **별도 키에 사본**을 만든다. 검수 리포트에 걸린
+  //       사진은 1바이트도 건드리지 않는다.
+  //   (2) 번호판 감지기가 살아있다고 확인됐을 때만 사본을 만든다. 감지기가 죽었으면
+  //       사진을 아예 내보내지 않는다(publicUrl=null). 가려지지 않은 번호판을 공개하느니
+  //       사진이 없는 편이 낫다 — fail-open이 아니라 fail-closed다.
+  async blurForPublic(
+    sourceUrl: string,
+    destKey: string,
+  ): Promise<{ publicUrl: string | null; plateCount: number; faceCount: number; state: string }> {
+    const fail = (state: string) => ({ publicUrl: null, plateCount: 0, faceCount: 0, state });
+
+    let buf: Buffer;
+    try {
+      const rawBuf = await this.fetchBuffer(sourceUrl.split('?')[0]);
+      // EXIF 방향을 픽셀에 반영하고, 공개용이라 긴 변 1280으로 줄인다(원본 그대로 뿌릴 이유가 없다).
+      buf = await sharp(rawBuf)
+        .rotate()
+        .resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
+        .toBuffer();
+    } catch (e) {
+      this.logger.error(`[Blur·공개] 원본 내려받기 실패: ${(e as Error).message}`);
+      return fail('fetch_failed');
+    }
+
+    const [faces, plates] = await Promise.all([
+      this.detectBoxesChecked(buf, '/detect-faces', '얼굴'),
+      this.detectBoxesChecked(buf, '/detect-plates', '번호판'),
+    ]);
+
+    // 둘 중 하나라도 응답을 못 받았으면 "가릴 게 없었다"고 단정할 수 없다. 포기한다.
+    if (!faces.ok || !plates.ok) {
+      this.logger.warn(`[Blur·공개] 감지기 응답 없음 — 공개하지 않음: ${sourceUrl.split('/').pop()}`);
+      return fail('detector_down');
+    }
+
+    try {
+      const boxes: Box[] = [
+        ...faces.boxes.map((b) => ({ ...b, kind: 'face' as const })),
+        ...plates.boxes.map((b) => ({ ...b, kind: 'plate' as const })),
+      ];
+      const blurred = await this.blurRegions(buf, boxes);
+      const jpg = await sharp(blurred).jpeg({ quality: 82 }).toBuffer();
+
+      await this.s3.send(
+        new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: destKey,
+          Body: jpg,
+          ContentType: 'image/jpeg',
+          CacheControl: 'public, max-age=31536000, immutable',
+        }),
+      );
+
+      this.logger.log(
+        `[Blur·공개] 얼굴:${faces.boxes.length} 번호판:${plates.boxes.length} → ${destKey}`,
+      );
+      return {
+        publicUrl: `https://${this.bucket}.s3.${this.region}.amazonaws.com/${destKey}`,
+        plateCount: plates.boxes.length,
+        faceCount: faces.boxes.length,
+        state: 'ok',
+      };
+    } catch (e) {
+      this.logger.error(`[Blur·공개] 가공/업로드 실패: ${(e as Error).message}`);
+      return fail('process_failed');
+    }
   }
 }
