@@ -44,20 +44,27 @@ export class BankDepositsController {
   /**
    * POST /api/v1/bank-deposits/sms
    *   헤더: x-deposit-token: <DEPOSIT_WEBHOOK_TOKEN>
-   *   본문: { "text": "<문자 원문 그대로>" }
+   *   본문: 문자 원문 그대로 (Content-Type: text/plain) — 권장.
+   *         문자에 줄바꿈이 있어서 JSON에 담으면 중계 앱이 이스케이프를 못 해 깨진다.
+   *   또는: {"text":"..."} / {"message":"..."} / {"msg":"..."} (application/json)
    *
-   * 중계 앱이 헤더를 못 넣는 경우가 있어 본문 token 도 받는다.
+   * JSON으로 보낼 때는 헤더 대신 본문 token 으로도 인증할 수 있다.
    */
   @Public('은행 문자 중계 — 로그인이 없는 기기에서 호출한다. 대신 DEPOSIT_WEBHOOK_TOKEN으로 막는다')
   @Post('sms')
   async receiveSms(
     @Headers('x-deposit-token') headerToken: string,
-    @Body() body: { text?: string; message?: string; msg?: string; token?: string },
+    @Body() body: string | { text?: string; message?: string; msg?: string; token?: string },
   ) {
-    this.assertToken(headerToken || body?.token);
+    // 본문이 평문이면 토큰은 헤더로만 올 수 있다.
+    const isText = typeof body === 'string';
+    this.assertToken(headerToken || (isText ? undefined : body?.token));
 
-    // 중계 앱마다 본문 필드 이름이 달라서 흔한 이름 셋을 모두 받는다.
-    const raw = (body?.text ?? body?.message ?? body?.msg ?? '').toString();
+    // Content-Type에 따라 본문이 문자열로도, 객체로도 온다.
+    // 중계 앱마다 필드 이름이 달라서 흔한 이름 셋을 모두 받는다.
+    const raw = isText
+      ? body
+      : (body?.text ?? body?.message ?? body?.msg ?? '').toString();
     if (!raw.trim()) {
       // 400으로 돌려주면 중계 앱이 계속 재시도한다 — 빈 문자는 재시도해도 소용없다.
       return { success: false, reason: '본문이 비어 있습니다.' };
