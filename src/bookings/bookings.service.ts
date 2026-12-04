@@ -15,6 +15,7 @@ import { SmsBillingLog } from '../sms-billing-logs/sms-billing-log.entity';
 import { DriverAssignmentPenalty } from '../driver-assignment-penalties/driver-assignment-penalty.entity';
 import { ReviewsService } from '../reviews/reviews.service';
 import { distanceKm, geocodeAddress, isDriverActiveNow, isLocationFresh, regionMatchDrivers } from './auto-assign.util';
+import { sendIntakeWebhook } from './intake-webhook.util';
 
 // cavior 내에서 source 값을 고정 문자열로 보내는 B2C 신청 경로들 — 이 값들은
 // 발주사 코드가 아니라서 관리자 등록 여부 체크 대상에서 제외한다.
@@ -504,6 +505,25 @@ export class BookingsService {
     if (!restricted) {
       await this.refreshDistanceFlags(saved);
     }
+
+    // 사내 메신저 웹훅 — 알림톡·웹푸시와 달리 공짜고 팀 전체가 같은 걸 본다.
+    // ⚠ 알림톡과 달리 미등록 발주사 건도 보낸다. 돈이 안 드는 채널이고, 오히려 그런 건이
+    //   사람이 직접 봐야 하는 건이다(메시지 머리글에 "확인 필요"로 뜬다).
+    // 발송 실패가 접수를 막으면 안 되므로 await 하지 않는다.
+    sendIntakeWebhook({
+      id: saved.id,
+      carNumber: saved.carNumber,
+      carModel: saved.carModel,
+      contact: saved.contact,
+      address: saved.address,
+      preferredDateTime: saved.preferredDateTime,
+      source: saved.source,
+      amount: saved.amount,
+      assignedDriverName: saved.assignedDriverName,
+      restricted: !!restricted,
+      unconfirmed: !!saved.unconfirmed,
+      dashboardUrl: `${DASHBOARD_BASE_URL}/diagnosis/bookings?searchType=carNumber&searchText=${encodeURIComponent(saved.carNumber)}`,
+    }).catch(() => undefined);
 
     // 관리자(01022856017)에게 새 예약 접수 알림톡 발송 — 건당 비용이 드는 유료 채널이라
     // 미등록 발주사(스팸/테스트 가능성 있는 건)는 여기서 제외하고 무료 로그로만 남긴다.
