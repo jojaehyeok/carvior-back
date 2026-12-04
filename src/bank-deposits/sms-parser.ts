@@ -1,15 +1,17 @@
 /**
  * 은행 입출금 알림 문자를 뜯는다.
  *
- * 농협(1588-2100) 실제 형식 — 2026-12-03 수신본 기준:
+ * 농협(1588-2100) 실제 형식 — 2026-12-04 수신본 기준.
+ * ⚠ 입금과 출금은 **줄 구조가 다르다.** 이름이 붙는 자리가 서로 반대다.
  *
- *   [Web발신]
- *   농협 출금4,000원
- *   12/03 16:41
- *   351-****-1061-83
- *   메가엠지씨커 잔액3,706,445원
+ *   [출금]                          [입금]
+ *   농협 출금4,000원                 농협 입금1원
+ *   12/03 16:41                     12/04 10:40
+ *   351-****-1061-83                351-****-1061-83 윤기정   ← 계좌 뒤에 이름
+ *   메가엠지씨커 잔액3,706,445원       잔액3,635,706원
+ *   ↑ 잔액 앞에 이름
  *
- * 입금도 "출금"이 "입금"으로 바뀔 뿐 같은 모양이다.
+ * 그래서 이름은 두 자리를 다 본다 — 한쪽만 보면 입금에서 이름을 통째로 놓친다.
  *
  * ⚠ 이 파서는 줄 순서에 기대지 않는다. 은행이 양식을 조금 바꾸거나 통신사가
  *   줄바꿈을 먹어도 숫자·키워드만 찾으면 되게 짰다. 그래도 못 읽으면 UNPARSED로
@@ -73,19 +75,34 @@ export function parseBankSms(raw: string): ParsedSms {
   const bal = text.match(/잔액\s*([\d,]+)\s*원/);
   const balanceAfter = bal ? num(bal[1]) : null;
 
-  // ③ 상대방 이름 — 잔액 바로 앞에 붙는다. 줄 전체를 잡은 뒤 잔액 앞부분만 쓴다.
-  //    "메가엠지씨커 잔액3,706,445원" → "메가엠지씨커"
-  let depositorName: string | null = null;
-  const nameLine = text.split(/\r?\n/).find(l => /잔액/.test(l));
-  if (nameLine) {
-    const head = nameLine.split('잔액')[0].trim();
-    // 계좌번호나 금액만 남은 줄이면 이름으로 보지 않는다.
-    depositorName = head && !/^[\d,*\-\s원]+$/.test(head) ? head : null;
-  }
-
-  // ④ 마스킹 계좌번호 — "351-****-1061-83"
+  // ③ 마스킹 계좌번호 — "351-****-1061-83". 이름 찾기에 먼저 필요해서 앞에 둔다.
   const acc = text.match(/\d{2,4}-[\d*]{2,6}-[\d*]{2,6}(?:-[\d*]{1,4})?/);
   const accountMasked = acc ? acc[0] : null;
+
+  // ④ 상대방 이름 — 입금·출금이 서로 다른 자리에 적는다(위 주석의 표 참고).
+  //    숫자·기호만 남는 조각은 이름으로 보지 않는다.
+  const looksLikeName = (v: string) => !!v && !/^[\d,*\-\s원]+$/.test(v);
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  let depositorName: string | null = null;
+
+  // (가) 출금형 — "메가엠지씨커 잔액3,706,445원" : 잔액 앞
+  const balLine = lines.find(l => /잔액/.test(l));
+  if (balLine) {
+    const head = balLine.split('잔액')[0].trim();
+    if (looksLikeName(head)) depositorName = head;
+  }
+
+  // (나) 입금형 — "351-****-1061-83 윤기정" : 계좌번호 뒤
+  if (!depositorName && accountMasked) {
+    const accLine = lines.find(l => l.includes(accountMasked));
+    if (accLine) {
+      const tail = accLine
+        .slice(accLine.indexOf(accountMasked) + accountMasked.length)
+        .replace(/잔액.*$/, '')
+        .trim();
+      if (looksLikeName(tail)) depositorName = tail;
+    }
+  }
 
   // ⑤ 거래 시각 — "12/03 16:41"
   let occurredAt: Date | null = null;
