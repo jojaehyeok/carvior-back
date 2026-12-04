@@ -86,6 +86,39 @@ export function buildIntakeMessage(b: IntakeWebhookInput): string {
  *
  * @param label 로그에만 쓰는 짧은 꼬리표(무엇을 보내려다 실패했는지 알기 위해)
  */
+/**
+ * 받는 쪽이 아는 모양으로 담는다.
+ *
+ * 메신저마다 본문 필드 이름이 다르다(슬랙 text / 디스코드 content / 잔디 body).
+ * 모르는 메신저에는 세 이름에 같은 본문을 담아 한 번에 보내면 대개 통하지만,
+ * 슬랙·디스코드처럼 페이로드를 검사하는 곳은 모르는 필드 때문에 거절할 수 있다.
+ * 주소를 보고 아는 곳이면 그곳 형식만 보낸다 — 추측으로 거절당하는 일이 없게.
+ */
+function buildPayload(
+  url: string,
+  text: string,
+  event: string,
+  extra?: Record<string, unknown>,
+): Record<string, unknown> {
+  let host = '';
+  try { host = new URL(url).hostname.toLowerCase(); } catch { /* 주소가 이상하면 아래 기본형으로 */ }
+
+  // 슬랙 Incoming Webhook — text만 받는다.
+  if (host.endsWith('hooks.slack.com')) return { text };
+  // 디스코드 — content만 받는다.
+  if (host.endsWith('discord.com') || host.endsWith('discordapp.com')) return { content: text };
+
+  // 그 밖(잔디·구글챗·우리 수신기 등)은 겹쳐 담는다. 모르는 필드는 무시된다.
+  return {
+    text,          // 구글챗
+    content: text, // 디스코드 호환 주소
+    body: text,    // 잔디
+    // 메신저가 아니라 우리 쪽 수신기를 붙일 때를 위해 구조화 데이터도 같이 보낸다.
+    event,
+    ...(extra ?? {}),
+  };
+}
+
 export async function postWebhookText(
   text: string,
   event: string,
@@ -105,15 +138,7 @@ export async function postWebhookText(
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      // 받는 쪽이 모르는 필드는 무시한다 — 세 이름에 같은 본문을 담아 어디로든 보낸다.
-      body: JSON.stringify({
-        text,          // 슬랙 · 구글챗
-        content: text, // 디스코드
-        body: text,    // 잔디
-        // 메신저가 아니라 우리 쪽 수신기를 붙일 때를 위해 구조화 데이터도 같이 보낸다.
-        event,
-        ...(extra ?? {}),
-      }),
+      body: JSON.stringify(buildPayload(url, text, event, extra)),
       // 메신저가 느려도 본 작업의 응답이 같이 늦어지면 안 된다.
       signal: AbortSignal.timeout(5000),
     });
