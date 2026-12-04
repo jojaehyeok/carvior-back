@@ -233,7 +233,34 @@ export class CarModelsService {
       };
     });
 
+    // 사진이 없는 차종을 조금씩 채운다. 전엔 상세 페이지에서만 만들어서, 아무도
+    // 눌러보지 않은 차종은 목록에서 영원히 실루엣으로 남았다(=아무도 안 누른다).
+    // 응답을 막지 않고 뒤에서 돈다.
+    void this.backfillPhotos(cards).catch((e) =>
+      this.logger.error(`[차구경] 사진 채우기 실패: ${e.message}`));
+
     return all ? cards : cards.filter((c) => c.inspectedCount > 0 || c.reviewCount > 0);
+  }
+
+  /** 사진 채우기를 너무 자주 돌리지 않기 위한 쿨다운 — 번호판 감지가 CPU 추론이라 비싸다. */
+  private lastBackfillAt = 0;
+  private static readonly BACKFILL_COOLDOWN_MS = 20 * 1000;
+
+  /**
+   * 사진이 하나도 없는 차종 중 **진단을 제일 많이 한 것 한 개**만 골라 두 장을 만든다.
+   * 한 번에 몰아서 만들면 classify-api가 죽는다. 페이지를 열 때마다 조금씩 쌓는다.
+   */
+  private async backfillPhotos(cards: { slug: string; inspectedCount: number; photoUrl: string | null }[]) {
+    if (Date.now() - this.lastBackfillAt < CarModelsService.BACKFILL_COOLDOWN_MS) return;
+    this.lastBackfillAt = Date.now();
+
+    const target = cards
+      .filter((c) => c.inspectedCount > 0 && !c.photoUrl)
+      .sort((a, b) => b.inspectedCount - a.inspectedCount)[0];
+    if (!target) return;
+
+    const made = await this.ensurePhotos(target.slug, 2);
+    if (made) this.logger.log(`[차구경] ${target.slug} 사진 ${made}장 생성`);
   }
 
   async getModel(slug: string) {
@@ -256,8 +283,11 @@ export class CarModelsService {
     // 사진 만들기는 느리고(번호판 감지가 CPU 추론) 실패할 수 있어서 응답을 막지 않는다.
     void this.ensurePhotos(slug).catch((e) => this.logger.error(`[차구경] 사진 준비 실패: ${e.message}`));
 
+    const neighbors = await this.neighborsOf(slug);
+
     return {
       ...agg,
+      ...neighbors,
       // ⚠ publicUrl만 내보낸다. sourceUrl(원본, 번호판 보임)은 절대 응답에 넣지 말 것.
       photos: photoRows.filter((p) => p.publicUrl).map((p) => ({ url: p.publicUrl })),
       reviews,
@@ -265,6 +295,30 @@ export class CarModelsService {
       avgRating: reviews.length
         ? Math.round((reviews.reduce((a, r) => a + r.rating, 0) / reviews.length) * 10) / 10
         : null,
+    };
+  }
+
+  /**
+   * 목록과 **같은 순서**에서의 앞뒤 차종. 상세에서 "다음 차"로 계속 넘겨보게 하려는 것인데,
+   * 순서가 목록과 다르면 넘기다가 아까 본 차가 또 나와서 끝이 안 보인다.
+   * 끝에서는 반대쪽 끝으로 돌아간다 — 막다른 길에서 멈추는 것보다 계속 도는 게 낫다.
+   */
+  private async neighborsOf(slug: string) {
+    const cards = await this.listModels(false);
+    const ordered = [...cards].sort(
+      (a, b) => b.inspectedCount - a.inspectedCount || b.reviewCount - a.reviewCount,
+    );
+    const i = ordered.findIndex((c) => c.slug === slug);
+    if (i < 0 || ordered.length < 2) return { prev: null, next: null, position: null };
+
+    const brief = (c: (typeof ordered)[number]) => ({
+      slug: c.slug, maker: c.maker, name: c.name,
+      photoUrl: c.photoUrl, inspectedCount: c.inspectedCount,
+    });
+    return {
+      prev: brief(ordered[(i - 1 + ordered.length) % ordered.length]),
+      next: brief(ordered[(i + 1) % ordered.length]),
+      position: { index: i + 1, total: ordered.length },
     };
   }
 
