@@ -80,28 +80,36 @@ export function parseBankSms(raw: string): ParsedSms {
   const accountMasked = acc ? acc[0] : null;
 
   // ④ 상대방 이름 — 입금·출금이 서로 다른 자리에 적는다(위 주석의 표 참고).
-  //    숫자·기호만 남는 조각은 이름으로 보지 않는다.
-  const looksLikeName = (v: string) => !!v && !/^[\d,*\-\s원]+$/.test(v);
+  //
+  // ⚠ 알림(notification)으로 받으면 줄바꿈이 사라져 전체가 한 줄로 뭉쳐 온다.
+  //    그러면 "잔액 앞"이 문자 전체가 돼버려서 날짜·금액까지 이름으로 딸려 들어간다.
+  //    그래서 조각에 계좌번호가 섞여 있으면 그 뒤만 남기고, 숫자가 남아 있으면
+  //    이름이 아니라고 본다 — 사람 이름·상호에는 숫자가 거의 없다.
+  //    쓰레기 이름을 넣느니 null이 낫다(이름은 금액 매칭의 보조일 뿐이다).
+  const NOISE = /^(농협|nh농협|알림|\[?web발신\]?)$/i;
+  const cleanName = (v: string): string | null => {
+    let t = (v ?? '').trim();
+    if (accountMasked && t.includes(accountMasked)) {
+      t = t.slice(t.indexOf(accountMasked) + accountMasked.length);
+    }
+    t = t.replace(/잔액.*$/, '').replace(/^[\s,·|]+|[\s,·|]+$/g, '');
+    if (!t || t.length > 24) return null;
+    if (/\d/.test(t)) return null;   // 날짜·금액이 섞여 들어왔다는 뜻
+    if (NOISE.test(t)) return null;
+    return t;
+  };
+
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   let depositorName: string | null = null;
 
   // (가) 출금형 — "메가엠지씨커 잔액3,706,445원" : 잔액 앞
   const balLine = lines.find(l => /잔액/.test(l));
-  if (balLine) {
-    const head = balLine.split('잔액')[0].trim();
-    if (looksLikeName(head)) depositorName = head;
-  }
+  if (balLine) depositorName = cleanName(balLine.split('잔액')[0]);
 
   // (나) 입금형 — "351-****-1061-83 윤기정" : 계좌번호 뒤
   if (!depositorName && accountMasked) {
     const accLine = lines.find(l => l.includes(accountMasked));
-    if (accLine) {
-      const tail = accLine
-        .slice(accLine.indexOf(accountMasked) + accountMasked.length)
-        .replace(/잔액.*$/, '')
-        .trim();
-      if (looksLikeName(tail)) depositorName = tail;
-    }
+    if (accLine) depositorName = cleanName(accLine);
   }
 
   // ⑤ 거래 시각 — "12/03 16:41"
