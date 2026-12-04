@@ -37,6 +37,7 @@ import { SaleTransactionsModule } from './sale-transactions/sale-transactions.mo
 import { SettlementExtraCostModule } from './settlement-extra-cost/settlement-extra-cost.module';
 import { CarSpecModule } from './car-spec/car-spec.module';
 import { PartnerApiModule } from './partner-api/partner-api.module';
+import { BankDepositsModule } from './bank-deposits/bank-deposits.module';
 
 @Module({
   imports: [
@@ -102,6 +103,7 @@ import { PartnerApiModule } from './partner-api/partner-api.module';
     SettlementExtraCostModule,
     CarSpecModule,
     PartnerApiModule,
+    BankDepositsModule,
   ],
   controllers: [AppController, AuthController],
   providers: [AppService, SolapiService, S3Service],

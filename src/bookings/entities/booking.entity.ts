@@ -126,6 +126,19 @@ export class Booking {
   @Column({ default: true })
   depositConfirmed: boolean;
 
+  // 실제로 입금해달라고 안내한 금액. amount(정가)에 건마다 다른 끝 2자리를 붙인 값이다.
+  // 예: 정가 140,000원 → 140,017원.
+  //
+  // 왜 이렇게 하나:
+  //   은행 입금 문자는 입금자명을 6~7글자에서 자른다("메가엠지씨커" ← 메가엠지씨커피).
+  //   법인이 입금하면 이름으로 사람을 특정할 수 없고, 같은 금액 두 건이 동시에 떠 있으면
+  //   금액으로도 못 가린다. 끝자리를 건별로 다르게 하면 이름을 아예 안 보고도 유일해진다.
+  //
+  // ⚠ 정가(amount)는 건드리지 않는다. 정산·통계·세금계산서는 계속 amount를 본다.
+  //   손님에게 보여주는 입금액과 입금 매칭만 이 값을 쓴다.
+  @Column({ type: 'int', nullable: true })
+  depositAmount: number | null;
+
   // 신청 시 선택한 차량 구분 — 요금이 구분마다 다르다.
   // 구매동행(/inspection)은 DOMESTIC·IMPORTED만 쓴다(CAR_TYPE_PRICING과 짝).
   // 딜러 출장검차(/dealer-inspection)는 화물 두 종을 더 쓴다(CAR_PRICING과 짝).

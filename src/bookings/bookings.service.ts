@@ -453,6 +453,40 @@ export class BookingsService {
     return diffDays <= AUTO_ASSIGN_DAYS_THRESHOLD;
   }
 
+  /**
+   * 입금 식별용 금액을 고른다 — 정가에 0~99원을 더해 "지금 열려 있는 건들 사이에서" 유일하게 만든다.
+   *
+   * 아직 입금되지 않은 계좌이체 건들만 피하면 된다. 이미 입금 확인된 건은 후보에서
+   * 빠지므로 끝자리를 재사용해도 안전하다 — 그래서 100건이 넘게 쌓이지 않는 한 항상 자리가 있다.
+   *
+   * 다 찼으면(이론상 같은 정가의 미입금 건이 100건) 그냥 정가를 쓴다. 그 경우엔 금액으로
+   * 못 가리고 사람이 고르게 되는데, 끝자리를 억지로 돌려써서 **엉뚱한 건에 입금을 붙이는 것**보다
+   * 훨씬 낫다.
+   */
+  private async pickDepositAmount(base: number, selfId: number): Promise<number> {
+    const floor = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const open = await this.bookingRepository.find({
+      where: {
+        paymentMethod: 'BANK_TRANSFER',
+        depositConfirmed: false,
+        createdAt: MoreThanOrEqual(floor),
+      },
+      select: ['id', 'depositAmount', 'status'],
+    });
+    const taken = new Set(
+      open
+        .filter(b => b.id !== selfId && b.status !== 'CANCELLED' && b.depositAmount != null)
+        .map(b => b.depositAmount as number),
+    );
+    // id에서 출발해 비어 있는 자리를 찾는다 — 0부터 훑으면 모든 건이 ...00, ...01로 몰린다.
+    for (let i = 0; i < 100; i++) {
+      const candidate = base + ((selfId + i) % 100);
+      if (!taken.has(candidate)) return candidate;
+    }
+    console.warn(`[입금 끝자리] ${base}원 자리가 꽉 찼습니다 — 정가 그대로 안내합니다(수동 확인 필요).`);
+    return base;
+  }
+
   async create(data: Partial<Booking>): Promise<Booking & { restricted?: boolean }> {
     // 계좌이체 신청은 버튼만 누르면 여기로 들어와서 실제 입금 여부를 알 수 없다 —
     // depositConfirmed를 false로 강제해두고, 관리자가 confirmDeposit()을 호출하기 전까지
@@ -472,6 +506,14 @@ export class BookingsService {
       booking.adminMemo = data.additionalMemo;
     }
     let saved = await this.bookingRepository.save(booking);
+
+    // 계좌이체 건은 입금을 자동으로 찾아내려고 금액 끝 2자리를 건마다 다르게 한다.
+    // (왜 필요한지는 booking.entity.ts의 depositAmount 주석 참고)
+    // id가 있어야 겹치지 않는 끝자리를 고를 수 있어서 저장 뒤에 채운다.
+    if (pendingDeposit && saved.amount && !saved.depositAmount) {
+      saved.depositAmount = await this.pickDepositAmount(saved.amount, saved.id);
+      saved = await this.bookingRepository.save(saved);
+    }
 
     // 배정보다 먼저 좌표를 잡고 묶음을 이어야 한다 — 순서가 뒤바뀌면 같은 장소 2번째 건이
     // 자동배정으로 엉뚱한 평가사에게 가버린 뒤에 묶이게 된다.

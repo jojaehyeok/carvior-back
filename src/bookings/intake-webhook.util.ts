@@ -80,14 +80,24 @@ export function buildIntakeMessage(b: IntakeWebhookInput): string {
  * 절대 throw 하지 않는다. 알림이 실패했다고 접수가 실패하면 본말이 전도된다.
  * 호출부에서 await 해도 되고 안 해도 되지만, 타임아웃이 있으니 await 해도 5초를 넘기지 않는다.
  */
-export async function sendIntakeWebhook(b: IntakeWebhookInput): Promise<void> {
+/**
+ * 메신저로 한 덩어리 글을 보낸다. 접수 알림과 입금 알림이 같은 채팅방을 쓴다.
+ * 절대 throw 하지 않는다 — 알림이 실패했다고 본 작업이 실패하면 본말이 전도된다.
+ *
+ * @param label 로그에만 쓰는 짧은 꼬리표(무엇을 보내려다 실패했는지 알기 위해)
+ */
+export async function postWebhookText(
+  text: string,
+  event: string,
+  extra?: Record<string, unknown>,
+  label = '',
+): Promise<void> {
   const url = (process.env.INTAKE_WEBHOOK_URL ?? '').trim();
-  const text = buildIntakeMessage(b);
 
   if (!url) {
     // URL이 없으면 조용히 넘어가지 않고 로그를 남긴다 — 설정을 깜빡한 건지
     // 일부러 꺼둔 건지 로그만 보고 알 수 있어야 한다.
-    console.log(`[접수 웹훅·미설정] INTAKE_WEBHOOK_URL 없음\n${text}`);
+    console.log(`[웹훅·미설정] INTAKE_WEBHOOK_URL 없음\n${text}`);
     return;
   }
 
@@ -97,35 +107,46 @@ export async function sendIntakeWebhook(b: IntakeWebhookInput): Promise<void> {
       headers: { 'Content-Type': 'application/json' },
       // 받는 쪽이 모르는 필드는 무시한다 — 세 이름에 같은 본문을 담아 어디로든 보낸다.
       body: JSON.stringify({
-        text,       // 슬랙 · 구글챗
+        text,          // 슬랙 · 구글챗
         content: text, // 디스코드
         body: text,    // 잔디
-        // 메신저가 아니라 우리 쪽 수신기를 붙일 때를 위해 원본도 같이 보낸다.
-        event: 'booking.created',
-        booking: {
-          id: b.id,
-          carNumber: b.carNumber,
-          carModel: b.carModel ?? null,
-          contact: b.contact ?? null,
-          address: b.address ?? null,
-          preferredDateTime: b.preferredDateTime ?? null,
-          source: b.source ?? null,
-          amount: b.amount ?? null,
-          assignedDriverName: b.assignedDriverName ?? null,
-          restricted: !!b.restricted,
-          unconfirmed: !!b.unconfirmed,
-        },
+        // 메신저가 아니라 우리 쪽 수신기를 붙일 때를 위해 구조화 데이터도 같이 보낸다.
+        event,
+        ...(extra ?? {}),
       }),
-      // 메신저가 느려도 접수 응답이 같이 늦어지면 안 된다.
+      // 메신저가 느려도 본 작업의 응답이 같이 늦어지면 안 된다.
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) {
       const detail = await res.text().catch(() => '');
-      console.error(`❌ [접수 웹훅 실패] HTTP ${res.status} ${detail.slice(0, 200)}`);
+      console.error(`❌ [웹훅 실패${label ? ' ' + label : ''}] HTTP ${res.status} ${detail.slice(0, 200)}`);
       return;
     }
-    console.log(`✅ [접수 웹훅] 전송 (건: ${b.carNumber})`);
+    console.log(`✅ [웹훅] 전송${label ? ' ' + label : ''}`);
   } catch (e) {
-    console.error('❌ [접수 웹훅 실패]', e instanceof Error ? e.message : e);
+    console.error(`❌ [웹훅 실패${label ? ' ' + label : ''}]`, e instanceof Error ? e.message : e);
   }
+}
+
+export async function sendIntakeWebhook(b: IntakeWebhookInput): Promise<void> {
+  await postWebhookText(
+    buildIntakeMessage(b),
+    'booking.created',
+    {
+      booking: {
+        id: b.id,
+        carNumber: b.carNumber,
+        carModel: b.carModel ?? null,
+        contact: b.contact ?? null,
+        address: b.address ?? null,
+        preferredDateTime: b.preferredDateTime ?? null,
+        source: b.source ?? null,
+        amount: b.amount ?? null,
+        assignedDriverName: b.assignedDriverName ?? null,
+        restricted: !!b.restricted,
+        unconfirmed: !!b.unconfirmed,
+      },
+    },
+    `접수 ${b.carNumber}`,
+  );
 }
