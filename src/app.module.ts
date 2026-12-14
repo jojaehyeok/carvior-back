@@ -39,6 +39,7 @@ import { SettlementExtraCostModule } from './settlement-extra-cost/settlement-ex
 import { CarSpecModule } from './car-spec/car-spec.module';
 import { PartnerApiModule } from './partner-api/partner-api.module';
 import { BankDepositsModule } from './bank-deposits/bank-deposits.module';
+import { BizModule } from './biz/biz.module';
 
 @Module({
   imports: [
@@ -106,6 +107,8 @@ import { BankDepositsModule } from './bank-deposits/bank-deposits.module';
     CarSpecModule,
     PartnerApiModule,
     BankDepositsModule,
+    // 카비어 어드민에서 상사 개설 신청을 보고 승인하는 자리(biz 로 중계).
+    BizModule,
   ],
   controllers: [AppController, AuthController],
   providers: [AppService, SolapiService, S3Service],
