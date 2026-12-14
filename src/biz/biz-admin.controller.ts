@@ -48,7 +48,10 @@ export class BizAdminController {
    * ⚠ 수십 초 걸린다(새 DB 에 마이그레이션 140개). 중간에 끊겨도 다시 누르면 이어 한다.
    */
   @Post('owner-signups/:id/approve')
-  approve(@Param('id') id: string, @Body() body: { code?: string; ownerLoginId?: string; name?: string }) {
+  approve(
+    @Param('id') id: string,
+    @Body() body: { code?: string; ownerLoginId?: string; name?: string; carviorCompany?: string },
+  ) {
     return this.biz.approve(id, body);
   }
 
