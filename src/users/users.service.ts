@@ -236,12 +236,19 @@ export class UsersService {
 
   // 관리자 계정의 이름/연락처/발주사 코드 수정 — 만들고 나서 코드를 잘못 넣었을 때
   // 계정을 지우고 다시 만들 필요 없이 바로 고칠 수 있게 함
-  async updateAdminInfo(id: number, data: { name?: string; phone?: string; company?: string | null; logoUrl?: string | null; profileImage?: string | null; isExportOnly?: boolean; canConfirmBilling?: boolean; isPurchaseTeam?: boolean }): Promise<User> {
+  async updateAdminInfo(id: number, data: { name?: string; phone?: string; company?: string | null; companyName?: string | null; logoUrl?: string | null; profileImage?: string | null; isExportOnly?: boolean; canConfirmBilling?: boolean; isPurchaseTeam?: boolean }): Promise<User> {
     const user = await this.repo.findOneBy({ id });
     if (!user) throw new UnauthorizedException('유저를 찾을 수 없습니다.');
     if (data.name !== undefined) user.name = data.name;
     if (data.phone !== undefined) user.phone = data.phone;
     if (data.company !== undefined) user.company = data.company || null;
+    /*
+      companyName 은 소속 상호명(라벨)이다 — 바로 위 company(발주사 코드, 대시보드 권한이
+      걸린 값)와는 전혀 다른 칸이니 헷갈리지 말 것.
+      카비어 비즈가 이 상호로 상사를 가려서 직원을 합류시킨다. 카카오·네이버로 가입한
+      사람은 /register 를 안 거쳐 이 칸이 비어 있어서, 계정 설정에서 채울 수 있어야 한다.
+    */
+    if (data.companyName !== undefined) user.companyName = data.companyName || '';
     if (data.logoUrl !== undefined) user.logoUrl = data.logoUrl || null;
     if (data.profileImage !== undefined) user.profileImage = data.profileImage || null;
     if (data.isExportOnly !== undefined) user.isExportOnly = data.isExportOnly;
