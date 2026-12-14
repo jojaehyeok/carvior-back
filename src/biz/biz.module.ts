@@ -5,6 +5,7 @@ import { User } from '../users/entities/user.entity';
 import { SuperAdminGuard } from '../auth/super-admin.guard';
 import { BizAdminController } from './biz-admin.controller';
 import { BizCallerGuard } from './biz-caller.guard';
+import { BizHandoffController } from './biz-handoff.controller';
 import { BizLookupController } from './biz-lookup.controller';
 import { BizService } from './biz.service';
 
@@ -23,7 +24,7 @@ import { BizService } from './biz.service';
       useFactory: () => ({ secret: process.env.JWT_SECRET }),
     }),
   ],
-  controllers: [BizAdminController, BizLookupController],
+  controllers: [BizAdminController, BizLookupController, BizHandoffController],
   providers: [BizService, SuperAdminGuard, BizCallerGuard],
 })
 export class BizModule {}

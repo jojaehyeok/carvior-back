@@ -2,7 +2,9 @@ import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User } from '../users/entities/user.entity';
+import { JwtService } from '@nestjs/jwt';
 import { BizCallerGuard } from './biz-caller.guard';
+import { HANDOFF_AUDIENCE } from './biz-handoff.controller';
 
 /**
  * biz 가 "이 카카오 계정, 우리 쪽에 아는 사람인가?"를 물어보는 자리.
@@ -23,7 +25,35 @@ export class BizLookupController {
   constructor(
     @InjectRepository(User)
     private readonly users: Repository<User>,
+    private readonly jwt: JwtService,
   ) {}
+
+  /**
+   * carvior.store 에서 끊어 준 표를 확인하고, 그 사람이 누구인지 알려준다.
+   *
+   * 표는 90초짜리다(biz-handoff.controller). 여기서 다시 읽는 이유는 표에 회원번호만
+   * 들어 있기 때문이다 — 소속·딜러 상태는 **쓰는 순간의 값**이어야 한다.
+   *
+   * 표가 상했으면 왜 상했는지는 말하지 않는다. 만료인지 위조인지 알려주면 맞춰보기가
+   * 쉬워진다. biz 쪽에서는 어차피 "다시 눌러 주세요" 하나로 끝난다.
+   */
+  @Get('handoff-verify')
+  async handoffVerify(@Query('token') token?: string): Promise<Record<string, unknown>> {
+    if (!token) return { found: false };
+
+    let userId: number;
+    try {
+      const payload = this.jwt.verify<{ sub: number | string }>(token, { audience: HANDOFF_AUDIENCE });
+      userId = Number(payload?.sub);
+    } catch {
+      return { found: false, expired: true };
+    }
+    if (!Number.isFinite(userId)) return { found: false };
+
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (!user) return { found: false };
+    return this.profileOf(user);
+  }
 
   @Get('user-lookup')
   async userLookup(
@@ -42,8 +72,15 @@ export class BizLookupController {
     });
     if (!user) return { found: false };
 
+    return this.profileOf(user);
+  }
+
+  /** 두 자리가 똑같은 모양을 내보내게 — 한쪽만 칸이 늘면 biz 가 조용히 못 읽는다. */
+  private profileOf(user: User): Record<string, unknown> {
     return {
       found: true,
+      /** biz 가 이 번호로 사람을 가린다(authKey = CARVIOR:<회원번호>). */
+      userId: user.id,
       name: user.name ?? '',
       phone: user.phone ?? '',
       /** 딜러 신청을 하실 때 적으신 상호. 상사를 가리는 열쇠가 이것이다. */
