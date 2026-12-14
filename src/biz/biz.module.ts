@@ -4,6 +4,8 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { User } from '../users/entities/user.entity';
 import { SuperAdminGuard } from '../auth/super-admin.guard';
 import { BizAdminController } from './biz-admin.controller';
+import { BizCallerGuard } from './biz-caller.guard';
+import { BizLookupController } from './biz-lookup.controller';
 import { BizService } from './biz.service';
 
 @Module({
@@ -21,7 +23,7 @@ import { BizService } from './biz.service';
       useFactory: () => ({ secret: process.env.JWT_SECRET }),
     }),
   ],
-  controllers: [BizAdminController],
-  providers: [BizService, SuperAdminGuard],
+  controllers: [BizAdminController, BizLookupController],
+  providers: [BizService, SuperAdminGuard, BizCallerGuard],
 })
 export class BizModule {}
