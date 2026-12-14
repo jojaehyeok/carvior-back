@@ -1,5 +1,6 @@
-import { Controller, Headers, Post, UnauthorizedException } from '@nestjs/common';
+import { Controller, Get, Headers, Post, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { BizService } from './biz.service';
 
 /** 표의 수명. 누르고 넘어가는 동안만 살아 있으면 된다. */
 const HANDOFF_TTL = '90s';
@@ -21,7 +22,24 @@ export const HANDOFF_AUDIENCE = 'biz-handoff';
  */
 @Controller('v1/biz')
 export class BizHandoffController {
-  constructor(private readonly jwt: JwtService) {}
+  constructor(
+    private readonly jwt: JwtService,
+    private readonly biz: BizService,
+  ) {}
+
+  /**
+   * 등록된 상사 상호 목록 — 계정 설정의 "소속" 칸이 고르게 한다.
+   *
+   * 로그인을 요구하지 않는다. 돌려주는 것이 상호명뿐이고(biz 로그인 화면에서 이미
+   * 보인다), 소속 칸은 가입 직후 처음 들어온 분도 채울 수 있어야 한다.
+   *
+   * 브라우저가 biz 를 직접 부르지 않고 여기를 거치는 이유: 도메인이 달라 CORS 가
+   * 걸린다. 여기로 돌리면 웹은 늘 자기 API 만 부르면 된다.
+   */
+  @Get('shop-names')
+  shopNames(): Promise<string[]> {
+    return this.biz.shopNames();
+  }
 
   @Post('handoff')
   handoff(@Headers('authorization') auth?: string): { token: string } {

@@ -59,6 +59,34 @@ export class BizService {
     return this.json('POST', `/api/internal/owner-signups/${encodeURIComponent(id)}/reset-owner-password`, {});
   }
 
+  /**
+   * 등록된 상사 상호 목록 — carvior.store 계정 설정의 "소속" 칸이 이걸로 고르게 한다.
+   *
+   * 열쇠를 안 쓴다. biz 쪽 /api/auth/shops 는 원래 공개다(로그인 화면이 쓴다).
+   *
+   * ⚠ 실패해도 던지지 않고 빈 목록을 준다. 여기서 에러를 올리면 biz 가 잠깐 멈춘
+   *   동안 carvior 계정 설정 화면이 같이 죽는다 — 소속은 거들뿐이라 그럴 값이 아니다.
+   *   목록이 비면 화면은 직접 입력으로 자연스럽게 내려앉는다.
+   */
+  async shopNames(): Promise<string[]> {
+    try {
+      const res = await fetch(`${this.baseUrl}/api/auth/shops`, {
+        signal: AbortSignal.timeout(BizService.FAST_MS),
+      });
+      if (!res.ok) return [];
+      const rows = (await res.json()) as { name?: string; carviorCompany?: string | null }[];
+      const names = (Array.isArray(rows) ? rows : [])
+        // 매칭에 쓰는 값은 carviorCompany 다. 그게 비어 있으면 상사 이름으로 대신하되,
+        // 어차피 그런 상사는 지금 상태로는 합류가 안 된다(대표님이 채워 주셔야 한다).
+        .map((r) => String(r.carviorCompany || r.name || '').trim())
+        .filter(Boolean);
+      return Array.from(new Set(names)).sort((a, b) => a.localeCompare(b, 'ko'));
+    } catch {
+      this.logger.warn('상사 목록을 받지 못했습니다 — 소속 칸은 직접 입력으로 둡니다.');
+      return [];
+    }
+  }
+
   private async json(method: string, path: string, body?: unknown, timeoutMs?: number): Promise<unknown> {
     const res = await this.call(method, path, body, timeoutMs);
     await this.throwIfBad(res);
