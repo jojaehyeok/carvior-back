@@ -206,25 +206,25 @@ export class BookingsController {
     });
   }
 
-  // POST: 간편 신청 저장
-  @Public('고객·딜러 검차 신청 접수 — 로그인 없이 받는 것이 이 서비스의 입구다')
-  /**
-   * 조합임원 선착순 무료 — 남은 자리.
-   *
-   * 홈 팝업과 신청 폼이 로그인 전에 읽는다. 돌려주는 것이 숫자 세 개뿐이라 열어 둔다.
-   */
-  /** 예약 변경 이력 — 상세 화면의 "처리 이력"이 읽는다. */
+  /** 예약 변경 이력 — 상세 화면의 "처리 이력"이 읽는다. 관리자만. */
   @Get(':id/change-logs')
   async changeLogs(@Param('id') id: string) {
     return this.bookingsService.findChangeLogs(Number(id));
   }
 
+  /**
+   * 조합임원 선착순 무료 — 남은 자리.
+   *
+   * 홈 팝업과 신청 폼이 로그인 전에 읽는다. 돌려주는 것이 숫자 세 개뿐이라 열어 둔다.
+   */
   @Public('홈 팝업·신청 폼이 로그인 전에 남은 자리를 읽는다')
   @Get('union-free-count')
   async unionFreeCount() {
     return this.bookingsService.countUnionFree();
   }
 
+  // POST: 간편 신청 저장
+  @Public('고객·딜러 검차 신청 접수 — 로그인 없이 받는 것이 이 서비스의 입구다')
   @Post()
   async handleRequest(@Body() createBookingDto: CreateBookingDto) {
     // 🛑 POST 시점에서도 한 번 더 체크 (DB 무결성 방어)
