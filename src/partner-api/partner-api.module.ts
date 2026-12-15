@@ -4,6 +4,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { Booking } from '../bookings/entities/booking.entity';
 import { Inspection } from '../inspection/entities/inspection.entity';
 import { BookingsModule } from '../bookings/bookings.module';
+import { ReviewsModule } from '../reviews/reviews.module';
 import { User } from '../users/entities/user.entity';
 import { PartnerClient } from './entities/partner-client.entity';
 import { PartnerApiController } from './partner-api.controller';
@@ -19,6 +20,8 @@ import { S3Service } from '../s3/s3.service';
     // 묶음·관리자 알림톡이 전부 거기 들어 있다. 여기서 따로 접수 로직을 쓰면 두 경로가
     // 갈라져서, 한쪽만 고쳐지는 일이 반드시 생긴다.
     BookingsModule,
+    // 상사 화면이 자기 건의 고객 후기와 평가사 평점을 읽는다.
+    ReviewsModule,
     // 발주사 파트너 OAuth2.0 access token 전용 시크릿 — 고객앱 로그인 토큰(users.module.ts의
     // JWT_SECRET)과 분리해서, 한쪽이 유출돼도 다른 쪽엔 영향 없게 함.
     // registerAsync + useFactory를 써야 함: register()로 쓰면 이 옵션 객체가 파일 import

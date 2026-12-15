@@ -28,6 +28,7 @@ import { Inspection } from '../inspection/entities/inspection.entity';
 import { PartnerClient } from './entities/partner-client.entity';
 import { assertScope, PartnerOAuthGuard, PartnerTokenPayload } from './partner-oauth.guard';
 import { S3Service } from '../s3/s3.service';
+import { ReviewsService } from '../reviews/reviews.service';
 import { BUILD_MARK } from '../build-info';
 
 const REPORT_BASE_URL = 'https://carvior.store/car-report';
@@ -96,6 +97,7 @@ export class PartnerApiController {
     private readonly bookingsService: BookingsService,
     private readonly jwt: JwtService,
     private readonly s3Service: S3Service,
+    private readonly reviewsService: ReviewsService,
   ) {}
 
   // RFC 6749 client_credentials 그랜트 — 상사 쪽 시스템이 client_id/secret으로
@@ -496,5 +498,23 @@ export class PartnerApiController {
       dealerPhone,
       customerPhone,
     });
+  }
+
+  /**
+   * 이 상사 건에 달린 고객 후기.
+   *
+   * 후기 자체는 카비어가 이미 받고 있다(고객이 리포트 화면에서 별점을 남긴다).
+   * 상사 화면이 그걸 못 보고 있었을 뿐이라, 읽는 길만 연다 — 쓰는 길은 열지 않는다.
+   * 상사가 자기 건의 후기를 쓸 수 있으면 평점이 평점이 아니게 된다.
+   */
+  @UseGuards(PartnerOAuthGuard)
+  @Get(':partner/reviews')
+  async partnerReviews(
+    @Param('partner') partner: string,
+    @Req() req: { partnerClient?: PartnerTokenPayload },
+  ) {
+    assertScope(req.partnerClient, 'inspections:read');
+    const data = await this.reviewsService.findAll(partner);
+    return { data, count: Array.isArray(data) ? data.length : 0 };
   }
 }
