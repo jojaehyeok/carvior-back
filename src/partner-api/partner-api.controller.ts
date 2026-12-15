@@ -249,6 +249,32 @@ export class PartnerApiController {
         // 리포트가 아직 없으면 null — 진단 완료 전이거나 평가사가 제출 전이다
         reportUrl: inspection?.carHash ? `${REPORT_BASE_URL}/${inspection.carHash}` : null,
         createdAt: b.createdAt,
+        updatedAt: b.updatedAt,
+
+        // --- 아래는 상사 프로그램(카비어 비즈)이 자기 화면을 그리려고 쓰는 칸들이다.
+        //
+        // 전에는 이것들을 안 내보내서, 상사가 "내가 맡긴 차가 어디로 가는지"를 보려면
+        // 카비어 관리자 화면을 틀에 띄워 보는 수밖에 없었다. 그건 운영자용 화면이라
+        // 상사 직원에게는 읽을 수 없는 자리가 절반이다. 자료를 내보내서 저쪽이 자기
+        // 화면을 그리게 한다.
+        //
+        // ⚠ 여기 담는 것은 **그 상사가 직접 넣은 자기 접수 건**의 내용뿐이다(위 where가
+        //   source로 그 상사 것만 고른다). 카비어 내부 메모(adminMemo)·평가사 지급액·
+        //   정산 칸은 담지 않는다 — 그건 상사 자료가 아니다.
+        address: b.address ?? null,
+        detailAddress: b.detailAddress ?? null,
+        // 지도에 찍을 좌표. 비즈에 카카오 지도 열쇠가 들어가면 바로 쓴다.
+        lat: b.lat ?? null,
+        lng: b.lng ?? null,
+        // 접수할 때 상사가 적은 연락처와 메모 — 상사 자기가 적은 값이다
+        contact: b.contact ?? null,
+        additionalMemo: b.additionalMemo || null,
+        // PURCHASE_ESCORT(구매동행) / REMOTE_INSPECTION(비대면검차)
+        requestType: b.requestType ?? null,
+        // 이 건으로 상사에게 청구되는 금액(VAT 포함, 원). 단가를 덮어쓴 건이면 그 값이 먼저다.
+        billingAmount: b.companyBillingAmount ?? b.amount ?? null,
+        // 상사가 직접 취소한 건인지 — 평가사·카비어가 취소한 것과 구분해 보여준다
+        cancelledBySelf: !!b.cancelledBySelf,
       };
     });
 
