@@ -133,22 +133,57 @@ export class StoreItemsService {
     return rows;
   }
 
+  /**
+   * 마이페이지 매물 — 내 것, 그리고 **같은 상사 사람들 것**.
+   *
+   * 전에는 등록한 회원 번호로만 걸렀다. 그래서 상사에서 차를 올린 담당자가 쉬거나
+   * 그만두면 그 차를 아무도 못 건드렸다 — 상사가 올린 차지 그 사람이 올린 차가
+   * 아닌데도 그랬다.
+   *
+   * 묶는 기준은 상호명(users.companyName)이다. 다만 **딜러 승인을 받은 회원만** 센다.
+   * 상호명은 회원이 직접 적는 값이라, 승인을 안 보면 아무나 가입해서 "애니원모터스"라고
+   * 적는 것만으로 그 상사 매물을 전부 보고 고치게 된다. 승인은 카비어가 사업자등록증을
+   * 보고 내주는 것이라 거기까지가 믿을 수 있는 선이다.
+   *
+   * 상호명을 매물에 박아 두지 않고 매번 users 를 보는 이유: 박아 두면 이미 올라가 있는
+   * 매물을 전부 채워 넣어야 하고(백필), 사람이 상사를 옮기면 옛 상사에 남는다.
+   * 대신 상호명을 고치면 그 사람 매물이 같이 옮겨간다 — 그게 맞는 쪽이라고 본다.
+   *
+   * 승인 안 된 회원·상호명이 빈 회원은 전과 똑같이 자기 것만 본다.
+   */
   async findByUser(userId: number): Promise<any[]> {
+    const me = await this.dataSource.query(
+      `SELECT companyName, dealerStatus FROM users WHERE id = ? LIMIT 1`,
+      [userId],
+    );
+    const shop: string | null =
+      me?.[0]?.dealerStatus === 'approved' && String(me[0].companyName ?? '').trim()
+        ? String(me[0].companyName).trim()
+        : null;
+
     // findAll()과 동일하게 inspections를 JOIN해서 hasReport/carHash를 계산해야 함.
     // repo.find()로 store_items 원본만 반환하면 hasReport가 항상 기본값(false)이라
     // 이미 진단완료된 매물도 마이페이지에서 "검차 신청"이 다시 노출되는 버그가 있었음.
     const rows = await this.dataSource.query(
       `
       SELECT si.*, i.carHash, i.firstCompletedAt, i.repairCost, i.inspectionDetails AS inspectionData, i.video360Url,
-        CASE WHEN i.carHash IS NOT NULL THEN 1 ELSE 0 END AS hasReport
+        CASE WHEN i.carHash IS NOT NULL THEN 1 ELSE 0 END AS hasReport,
+        CASE WHEN si.userId = ? THEN 1 ELSE 0 END AS mine,
+        su.name AS registeredByName
       FROM store_items si
       ${INSPECTION_JOIN}
+      LEFT JOIN users su ON su.id = si.userId
       WHERE si.userId = ?
+        ${shop ? "OR (su.dealerStatus = 'approved' AND su.companyName = ?)" : ''}
       ORDER BY si.registeredAt DESC
       `,
-      [userId],
+      shop ? [userId, userId, shop] : [userId, userId],
     );
-    for (const r of rows) r.inspectionData = parseInspectionData(r.inspectionData);
+    for (const r of rows) {
+      r.inspectionData = parseInspectionData(r.inspectionData);
+      // 화면이 "내가 올린 것"과 "같은 상사 사람이 올린 것"을 가를 수 있게 한다
+      r.mine = Number(r.mine) === 1;
+    }
     return rows;
   }
 
