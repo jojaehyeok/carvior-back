@@ -1,5 +1,8 @@
-import { Controller, Get, Headers, Post, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Post, UnauthorizedException } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
+import { User } from '../users/entities/user.entity';
 import { BizService } from './biz.service';
 
 /** 표의 수명. 누르고 넘어가는 동안만 살아 있으면 된다. */
@@ -7,6 +10,15 @@ const HANDOFF_TTL = '90s';
 
 /** 이 표는 biz 로 넘어가는 용도로만 쓴다 — 로그인 토큰으로 오해받지 않게 못을 박는다. */
 export const HANDOFF_AUDIENCE = 'biz-handoff';
+
+/**
+ * 반대 방향 표 — 비즈 안에서 발주사 패널(대시보드)을 열 때 쓴다.
+ *
+ * biz-handoff 와 글자를 다르게 둔 이유: 한쪽 표로 다른 쪽을 열 수 있으면 안 된다.
+ * biz 표는 "이 사람이 누구인지" 물어보는 것밖에 못 하지만, 이 표는 발주사 계정으로
+ * **로그인**이 된다 — 훨씬 센 표라서 섞이면 안 된다.
+ */
+export const PANEL_AUDIENCE = 'carvior-panel';
 
 /**
  * carvior.store 에서 카비어 비즈로 넘어갈 때 쓰는 표를 끊어 준다.
@@ -25,6 +37,8 @@ export class BizHandoffController {
   constructor(
     private readonly jwt: JwtService,
     private readonly biz: BizService,
+    @InjectRepository(User)
+    private readonly users: Repository<User>,
   ) {}
 
   /**
@@ -63,5 +77,48 @@ export class BizHandoffController {
     */
     const token = this.jwt.sign({ sub: userId }, { audience: HANDOFF_AUDIENCE, expiresIn: HANDOFF_TTL });
     return { token };
+  }
+
+  /**
+   * 비즈가 끊어 준 표를 발주사 로그인으로 바꿔 준다.
+   *
+   * 대시보드의 NextAuth 가 **서버에서** 부른다. 열쇠를 따로 요구하지 않는 이유는
+   * 표 자체가 열쇠이기 때문이다 — 90초짜리에 쓰임새(audience)가 못 박혀 있고,
+   * 우리 JWT_SECRET 으로 서명돼 있어 흉내 낼 수 없다.
+   *
+   * 돌려주는 모양을 /users/login 과 글자까지 맞췄다. 대시보드가 두 길을 같은
+   * 코드로 받게 하려는 것이다 — 모양이 어긋나면 한쪽만 조용히 권한을 잃는다.
+   */
+  @Post('panel-login')
+  async panelLogin(@Body() body: { token?: string }): Promise<Record<string, unknown>> {
+    const raw = typeof body?.token === 'string' ? body.token.trim() : '';
+    if (!raw) throw new UnauthorizedException('표가 없습니다.');
+
+    let userId: number;
+    try {
+      const payload = this.jwt.verify<{ sub: number | string }>(raw, { audience: PANEL_AUDIENCE });
+      userId = Number(payload?.sub);
+    } catch {
+      // 만료인지 위조인지 말하지 않는다. 비즈 쪽에서는 "다시 열어 주세요" 하나로 끝난다.
+      throw new UnauthorizedException('표가 만료되었습니다. 다시 열어 주세요.');
+    }
+    if (!Number.isFinite(userId)) throw new UnauthorizedException('표가 올바르지 않습니다.');
+
+    const user = await this.users.findOne({ where: { id: userId } });
+    if (!user || user.role !== 'admin') {
+      throw new UnauthorizedException('발주사 계정이 아닙니다.');
+    }
+
+    return {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      company: user.company ?? null,
+      logoUrl: user.logoUrl ?? null,
+      canConfirmBilling: !!user.canConfirmBilling,
+      isPurchaseTeam: !!user.isPurchaseTeam,
+      token: this.jwt.sign({ sub: user.id }),
+    };
   }
 }

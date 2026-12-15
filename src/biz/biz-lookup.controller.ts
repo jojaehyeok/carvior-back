@@ -1,10 +1,10 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User } from '../users/entities/user.entity';
 import { JwtService } from '@nestjs/jwt';
 import { BizCallerGuard } from './biz-caller.guard';
-import { HANDOFF_AUDIENCE } from './biz-handoff.controller';
+import { HANDOFF_AUDIENCE, PANEL_AUDIENCE } from './biz-handoff.controller';
 
 /**
  * biz 가 "이 카카오 계정, 우리 쪽에 아는 사람인가?"를 물어보는 자리.
@@ -53,6 +53,33 @@ export class BizLookupController {
     const user = await this.users.findOne({ where: { id: userId } });
     if (!user) return { found: false };
     return this.profileOf(user);
+  }
+
+  /**
+   * 상사 코드로 발주사 패널 입장표를 끊어 준다.
+   *
+   * 비즈에서 "검차" 메뉴를 누르면 비즈 서버가 여기를 부른다. 상사마다 carvior 에
+   * 발주사 계정(role=admin, company=상사코드)이 이미 하나씩 만들어져 있고, 그 계정의
+   * 눈으로 대시보드를 열어 주는 것이 목적이다.
+   *
+   * ⚠ 상사 코드는 비즈 서버가 **자기 테넌트에서 읽은 값**이어야 한다. 브라우저가
+   *   보낸 값을 그대로 넘기면 아무 상사나 적어 넣고 남의 패널을 열 수 있다.
+   *
+   * 계정이 없으면 표를 안 준다. 만들어 주지도 않는다 — 여기서 조용히 만들면 어느
+   * 상사에 붙은 계정인지 아무도 모르는 채로 늘어난다.
+   */
+  @Post('panel-ticket')
+  async panelTicket(@Body() body: { company?: string }): Promise<Record<string, unknown>> {
+    const company = typeof body?.company === 'string' ? body.company.trim() : '';
+    if (!company) return { ok: false, reason: 'no-company' };
+
+    const user = await this.users.findOne({ where: { role: 'admin', company } });
+    if (!user) return { ok: false, reason: 'no-account' };
+
+    return {
+      ok: true,
+      token: this.jwt.sign({ sub: user.id }, { audience: PANEL_AUDIENCE, expiresIn: '90s' }),
+    };
   }
 
   @Get('user-lookup')
