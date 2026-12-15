@@ -9,6 +9,7 @@ import { PartnerClient } from './entities/partner-client.entity';
 import { PartnerApiController } from './partner-api.controller';
 import { PartnerAdminController } from './partner-admin.controller';
 import { PartnerOAuthGuard } from './partner-oauth.guard';
+import { S3Service } from '../s3/s3.service';
 
 @Module({
   imports: [
@@ -34,6 +35,6 @@ import { PartnerOAuthGuard } from './partner-oauth.guard';
   // 운영자용 admin 경로를 먼저 등록한다 — ':partner/...' 패턴이 'admin/...'을 먹지
   // 않도록(현재 두 번째 세그먼트가 서로 달라 겹치지 않지만, 경로가 늘면 겹친다).
   controllers: [PartnerAdminController, PartnerApiController],
-  providers: [PartnerOAuthGuard],
+  providers: [PartnerOAuthGuard, S3Service],
 })
 export class PartnerApiModule {}

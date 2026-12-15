@@ -4,13 +4,20 @@ import {
   ConflictException,
   Controller,
   Get,
+  NotFoundException,
   Param,
+  Patch,
   Post,
   Query,
   Req,
   UnauthorizedException,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
+import { extname } from 'path';
 import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
 import { In, Repository } from 'typeorm';
@@ -20,6 +27,7 @@ import { BookingsService } from '../bookings/bookings.service';
 import { Inspection } from '../inspection/entities/inspection.entity';
 import { PartnerClient } from './entities/partner-client.entity';
 import { assertScope, PartnerOAuthGuard, PartnerTokenPayload } from './partner-oauth.guard';
+import { S3Service } from '../s3/s3.service';
 import { BUILD_MARK } from '../build-info';
 
 const REPORT_BASE_URL = 'https://carvior.store/car-report';
@@ -87,6 +95,7 @@ export class PartnerApiController {
     private readonly partnerRepository: Repository<PartnerClient>,
     private readonly bookingsService: BookingsService,
     private readonly jwt: JwtService,
+    private readonly s3Service: S3Service,
   ) {}
 
   // RFC 6749 client_credentials 그랜트 — 상사 쪽 시스템이 client_id/secret으로
@@ -275,6 +284,12 @@ export class PartnerApiController {
         billingAmount: b.companyBillingAmount ?? b.amount ?? null,
         // 상사가 직접 취소한 건인지 — 평가사·카비어가 취소한 것과 구분해 보여준다
         cancelledBySelf: !!b.cancelledBySelf,
+
+        // 명의이전 자동차등록증. 상사가 올리고 상사가 보낸다 — 어디까지 했는지 알아야
+        // 화면이 "올리기"와 "보내기"를 가려 보여줄 수 있다.
+        transferredRegistrationUrl: b.transferredRegistrationUrl ?? null,
+        registrationSentToDealerAt: b.registrationSentToDealerAt ?? null,
+        registrationSentToCustomerAt: b.registrationSentToCustomerAt ?? null,
       };
     });
 
@@ -351,5 +366,126 @@ export class PartnerApiController {
     });
 
     return { data, count: data.length };
+  }
+
+  /* ──────────────────────────────────────────────────────────────────────────
+     아래 세 개는 상사가 **자기 접수 건에 대해 직접 하는 일**이다.
+
+     전에는 카비어 관리자 화면에서만 할 수 있었다. 상사는 평가사를 고를 수도, 명의이전
+     등록증을 보낼 수도 없어서 그때마다 카비어에 전화를 했다. 그 일들이 이미 서비스에
+     다 있는데 파트너 API 에만 안 열려 있었다.
+
+     ⚠ 셋 다 ownBooking() 으로 **그 상사 접수 건인지 먼저 확인한다.** 가드가 토큰 주인과
+       경로의 상사가 같은지는 보지만, 건 번호가 그 상사 것인지까지는 보지 않는다 —
+       그것까지 막지 않으면 번호만 바꿔 가며 남의 건을 배정하고 남의 등록증을 보낼 수 있다.
+     ────────────────────────────────────────────────────────────────────────── */
+
+  /** 그 상사의 접수 건인지 확인하고 돌려준다. 아니면 아예 없는 것처럼 답한다. */
+  private async ownBooking(partner: string, rawId: string) {
+    const id = Number(rawId);
+    if (!Number.isFinite(id)) throw new BadRequestException('접수 번호가 올바르지 않습니다.');
+    const booking = await this.bookingRepository.findOne({ where: { id } });
+    // self-{코드}는 상사가 자기 보유 차량을 자체 처리한 건이다 — 목록에 같이 보이므로 여기서도 같이 본다
+    if (!booking || (booking.source !== partner && booking.source !== `self-${partner}`)) {
+      throw new NotFoundException('이 상사의 접수 건이 아닙니다.');
+    }
+    return booking;
+  }
+
+  /**
+   * 이 건에 보낼 수 있는 평가사들 — 가까운 순.
+   *
+   * 연락처는 **빼고 보낸다.** 아직 배정도 안 된 평가사들의 전화번호가 상사 화면에
+   * 깔리면, 상사가 직접 연락해 일정을 잡고 카비어는 그걸 모르게 된다.
+   */
+  @UseGuards(PartnerOAuthGuard)
+  @Get(':partner/inspections/:id/drivers')
+  async inspectionDrivers(
+    @Param('partner') partner: string,
+    @Param('id') id: string,
+    @Req() req: { partnerClient?: PartnerTokenPayload },
+  ) {
+    assertScope(req.partnerClient, 'inspections:read');
+    const booking = await this.ownBooking(partner, id);
+    const rows = await this.bookingsService.findNearbyDrivers(booking.id);
+    const data = rows.map((d) => ({
+        // 번호는 글자로 보낸다 — 저쪽(상사 프로그램)은 그대로 되돌려 주기만 하면 된다
+        id: String(d.id),
+        name: d.name,
+        tier: d.tier ?? null,
+        /** 차가 있는 곳에서 몇 km 떨어져 있는지. 좌표가 없으면 null */
+        km: d.km,
+        /** 지금 일을 받는 상태인지 */
+        isActive: d.isActive,
+        /** 위치가 최근 것인지 — 오래된 위치로 거리를 믿으면 안 된다 */
+        locationFresh: d.locationFresh,
+        /** 담당 지역이 이 주소를 포함하는지 */
+        regionMatch: d.regionMatch,
+    }));
+    return { data, count: data.length };
+  }
+
+  /**
+   * 평가사 배정.
+   *
+   * 이미 끝났거나 취소된 건은 막는다 — 끝난 건의 배정을 바꾸면 리포트와 정산이
+   * 가리키는 사람이 갈린다.
+   */
+  @UseGuards(PartnerOAuthGuard)
+  @Patch(':partner/inspections/:id/assign')
+  async assignInspection(
+    @Param('partner') partner: string,
+    @Param('id') id: string,
+    @Body() body: { driverId?: string; driverName?: string },
+    @Req() req: { partnerClient?: PartnerTokenPayload },
+  ) {
+    assertScope(req.partnerClient, 'inspection:write');
+    const booking = await this.ownBooking(partner, id);
+    if (booking.status === 'COMPLETED' || booking.status === 'CANCELLED') {
+      throw new BadRequestException('이미 끝났거나 취소된 건은 배정을 바꿀 수 없습니다.');
+    }
+    const driverId = (body?.driverId ?? '').trim();
+    const driverName = (body?.driverName ?? '').trim();
+    if (!driverId || !driverName) throw new BadRequestException('평가사를 골라 주세요.');
+    return this.bookingsService.assign(booking.id, { id: driverId, name: driverName });
+  }
+
+  /**
+   * 명의이전 자동차등록증 — 사진을 올리고 딜러·차주에게 보낸다.
+   *
+   * 사진은 선택이다. 이미 올려 둔 것이 있으면 사진 없이 나머지 대상에게만 보낼 수 있고,
+   * 둘 다 안 고르고 사진만 올리면 문자 없이 사진만 바뀐다(잘못 올린 것 정정용).
+   * 대상별 1회 제한·과금 기록은 전부 서비스 쪽에 있다 — 여기서 다시 쓰지 않는다.
+   */
+  @UseGuards(PartnerOAuthGuard)
+  @Post(':partner/inspections/:id/registration')
+  @UseInterceptors(
+    FileInterceptor('photo', { storage: memoryStorage(), limits: { fileSize: 12 * 1024 * 1024, files: 1 } }),
+  )
+  async uploadInspectionRegistration(
+    @Param('partner') partner: string,
+    @Param('id') id: string,
+    @Body('message') message: string | undefined,
+    @Body('sendToDealer') sendToDealer: string | undefined,
+    @Body('sendToCustomer') sendToCustomer: string | undefined,
+    @Body('dealerPhone') dealerPhone: string | undefined,
+    @Body('customerPhone') customerPhone: string | undefined,
+    @Req() req?: { partnerClient?: PartnerTokenPayload },
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    assertScope(req?.partnerClient, 'inspection:write');
+    const booking = await this.ownBooking(partner, id);
+
+    let url: string | undefined;
+    if (file) {
+      const key = `transferred-registrations/${booking.id}/${Date.now()}${extname(file.originalname)}`;
+      url = await this.s3Service.uploadFile(file, key);
+    }
+    return this.bookingsService.saveTransferredRegistration(booking.id, url, message, {
+      sendToDealer: sendToDealer === 'true',
+      sendToCustomer: sendToCustomer === 'true',
+      dealerPhone,
+      customerPhone,
+    });
   }
 }
