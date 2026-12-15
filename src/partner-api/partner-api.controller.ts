@@ -421,6 +421,15 @@ export class PartnerApiController {
         locationFresh: d.locationFresh,
         /** 담당 지역이 이 주소를 포함하는지 */
         regionMatch: d.regionMatch,
+        /*
+          지도에 찍을 위치.
+
+          위치가 오래된 사람은 아예 null 로 보낸다 — 어제 자리에 핀을 찍어 두면
+          상사는 그 사람이 지금 거기 있는 줄 알고 그걸 보고 고른다. 모르면 모른다고
+          해야 한다.
+        */
+        lat: d.locationFresh ? d.lat ?? null : null,
+        lng: d.locationFresh ? d.lng ?? null : null,
     }));
     return { data, count: data.length };
   }

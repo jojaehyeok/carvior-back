@@ -2177,6 +2177,9 @@ export class BookingsService {
         isActive: !!d.isActive,
         locationFresh: isLocationFresh(d),
         regionMatch: (d.regions ?? []).some(r => r && booking.address?.includes(r)),
+        // 지도에 찍을 위치 — 쓰는 쪽에서 locationFresh 를 보고 믿을지 정한다
+        lat: d.lat ?? null,
+        lng: d.lng ?? null,
       };
     });
 
