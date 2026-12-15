@@ -78,7 +78,7 @@ export class PartnerAdminController {
       // 다시 볼 수 없는 값이다. 상사에게 전달한 뒤 이 응답은 지울 것.
       clientSecret,
       scopes: partner.scopes,
-      ...(await this.partnerSetupHint(code)),
+      ...(await this.ensurePartnerAccount(code, name)),
     };
   }
 
@@ -125,8 +125,51 @@ export class PartnerAdminController {
   }
 
   /**
+   * 발주사 계정을 **만들어 준다** — 온보딩에서 가장 자주 빠지던 단계다.
+   *
+   * 전에는 "대시보드에서 따로 만드세요" 라고 안내만 했다. 그 한 줄을 놓치면 접수는
+   * 저장되는데 `isRestrictedSource()` 가 미등록 발주사로 판정해서 **자동배정·평가사
+   * 브로드캐스트·관리자 알림톡이 전부 건너뛰어진다.** 조용히 아무 일도 안 일어나는
+   * 실패라 한참 뒤에야 발견된다. 열쇠를 내주는 이 자리에서 같이 만드는 것이 맞다.
+   *
+   * 이 계정으로는 **로그인할 수 없다.** 사람이 쓰는 계정이 아니라 `company={코드}` 라는
+   * 표식일 뿐이다. 비밀번호 칸에 bcrypt 해시가 아닌 글자를 넣어 두면 bcrypt.compare 가
+   * 어떤 입력에도 false 를 돌려줘서 로그인 경로가 닫힌다(슈퍼관리자 알림 행과 같은 수법).
+   * 상사 대표님이 카비어 대시보드를 쓰셔야 하면 그건 따로 만든다.
+   */
+  private async ensurePartnerAccount(code: string, name: string) {
+    const existing = await this.userRepository.findOne({ where: { role: 'admin', company: code } });
+    if (existing) return { partnerAccountReady: true, partnerAccountCreated: false };
+
+    const email = `partner-${code}@carvior.store`;
+    try {
+      await this.userRepository.save(
+        this.userRepository.create({
+          email,
+          name: `${name} (발주사)`,
+          role: 'admin',
+          company: code,
+          password: 'disabled-login-partner-account',
+        }),
+      );
+      return { partnerAccountReady: true, partnerAccountCreated: true };
+    } catch (e) {
+      // 못 만들었다고 열쇠까지 물릴 일은 아니다 — 열쇠는 이미 발급됐고, 이건 다시
+      // 만들 수 있다. 대신 무엇이 안 됐는지는 반드시 돌려보낸다.
+      return {
+        partnerAccountReady: false,
+        partnerAccountCreated: false,
+        hint:
+          `발주사 계정(${email})을 만들지 못했습니다: ${(e as Error).message}. ` +
+          '대시보드 "관리자 계정 관리"에서 company=' + code + ' 로 직접 만들어 주세요. ' +
+          '없으면 접수는 저장되지만 평가사 자동배정·알림이 되지 않습니다.',
+      };
+    }
+  }
+
+  /**
    * 발주사 계정이 있는지 — 없으면 접수는 되지만 자동배정·평가사 알림이 전부 건너뛰어진다.
-   * 온보딩에서 가장 자주 빠지는 단계라 응답마다 같이 실어 보낸다.
+   * 목록(GET clients)에서 쓴다. 발급 때는 안내 대신 ensurePartnerAccount 가 만들어 준다.
    */
   private async partnerSetupHint(code: string) {
     const admin = await this.userRepository.findOne({ where: { role: 'admin', company: code } });
