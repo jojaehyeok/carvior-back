@@ -213,6 +213,12 @@ export class BookingsController {
    *
    * 홈 팝업과 신청 폼이 로그인 전에 읽는다. 돌려주는 것이 숫자 세 개뿐이라 열어 둔다.
    */
+  /** 예약 변경 이력 — 상세 화면의 "처리 이력"이 읽는다. */
+  @Get(':id/change-logs')
+  async changeLogs(@Param('id') id: string) {
+    return this.bookingsService.findChangeLogs(Number(id));
+  }
+
   @Public('홈 팝업·신청 폼이 로그인 전에 남은 자리를 읽는다')
   @Get('union-free-count')
   async unionFreeCount() {

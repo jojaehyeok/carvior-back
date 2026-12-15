@@ -4,6 +4,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Like, MoreThanOrEqual, Not, Repository } from 'typeorm';
 import { Booking } from './entities/booking.entity';
+import { BookingChangeLog } from './entities/booking-change-log.entity';
 import { SolapiService } from '../solapi/solapi.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { CarSpecService } from '../car-spec/car-spec.service';
@@ -121,6 +122,8 @@ export class BookingsService {
     private readonly driverRepository: Repository<Driver>,
     @InjectRepository(DriverCancelLog)
     private readonly cancelLogRepository: Repository<DriverCancelLog>,
+    @InjectRepository(BookingChangeLog)
+    private readonly changeLogRepository: Repository<BookingChangeLog>,
     @InjectRepository(Inspection)
     private readonly inspectionRepository: Repository<Inspection>,
     @InjectRepository(User)
@@ -1488,6 +1491,68 @@ export class BookingsService {
     }))));
   }
 
+  /*
+    이력에 남길 항목.
+
+    전부 남기지 않는다 — 메모 한 글자까지 쌓으면 정작 중요한 배정·일정 변경이 묻힌다.
+    "나중에 왜 그랬는지 되짚게 되는 것"만 고른다.
+  */
+  private static readonly TRACKED_FIELDS: { key: keyof Booking; label: string }[] = [
+    { key: 'status', label: 'status' },
+    { key: 'assignedDriverName', label: 'assignedDriver' },
+    { key: 'preferredDateTime', label: 'preferredDateTime' },
+    { key: 'unconfirmed', label: 'unconfirmed' },
+  ];
+
+  private snapshot(booking: Booking): Record<string, string | null> {
+    const out: Record<string, string | null> = {};
+    for (const f of BookingsService.TRACKED_FIELDS) {
+      const v = booking[f.key] as unknown;
+      out[f.label] = v === null || v === undefined || v === '' ? null : String(v);
+    }
+    return out;
+  }
+
+  /**
+   * 바뀐 항목만 골라 이력에 적는다.
+   *
+   * ⚠ 실패해도 던지지 않는다. 이력을 못 남겼다고 배정·일정 변경 자체가 실패하면
+   *   본말이 뒤집힌다 — 기록은 거들 뿐이다.
+   */
+  private async recordChanges(
+    bookingId: number,
+    before: Record<string, string | null>,
+    after: Record<string, string | null>,
+    actor?: string | null,
+    reason?: string | null,
+  ): Promise<void> {
+    try {
+      const rows = BookingsService.TRACKED_FIELDS
+        .filter((f) => before[f.label] !== after[f.label])
+        .map((f) => ({
+          bookingId,
+          field: f.label,
+          beforeValue: before[f.label]?.slice(0, 255) ?? null,
+          afterValue: after[f.label]?.slice(0, 255) ?? null,
+          actor: actor?.slice(0, 80) ?? null,
+          reason: reason?.slice(0, 255) ?? null,
+        }));
+      if (rows.length > 0) await this.changeLogRepository.save(rows);
+    } catch (e) {
+      // 이 클래스엔 Logger 가 없다 — 콘솔로 남긴다. 조용히 삼키면 기록이 안 쌓이는 걸 영영 모른다.
+      console.warn(`변경 이력 기록 실패 (예약 ${bookingId}) — ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** 예약의 변경 이력 — 최근 것이 위로. */
+  async findChangeLogs(bookingId: number): Promise<BookingChangeLog[]> {
+    return this.changeLogRepository.find({
+      where: { bookingId },
+      order: { createdAt: 'DESC', id: 'DESC' },
+      take: 100,
+    });
+  }
+
   async update(
     id: number,
     updateData: Partial<Booking> & {
@@ -1778,8 +1843,20 @@ export class BookingsService {
       !!updateData.preferredDateTime &&
       updateData.preferredDateTime !== booking.preferredDateTime;
 
+    // 바뀌기 전 값을 떠 둔다 — Object.assign 뒤에는 원래 값을 알 수 없다.
+    const beforeSnapshot = this.snapshot(booking);
+
     Object.assign(booking, updateData);
     const updated = await this.bookingRepository.save(booking);
+
+    // 누가 바꿨는지는 아는 경우에만 적는다(대시보드는 adminLogin 을 같이 보낸다).
+    await this.recordChanges(
+      id,
+      beforeSnapshot,
+      this.snapshot(updated),
+      updateData.adminLogin ?? null,
+      updateData.cancelReason ?? null,
+    );
 
     if (scheduleChanged) {
       // 아이콘은 담당 진단평가사 프로필 사진 — 누구 일정이 바뀐 건지 알림만 봐도 알 수 있게.
@@ -2142,6 +2219,10 @@ export class BookingsService {
       }
     }
 
+    // 배정은 update() 를 안 거치는 별도 경로다 — 여기서 따로 떠 두지 않으면
+    // 정작 가장 중요한 "누가 누구에게 배정됐나"가 이력에 안 남는다.
+    const beforeAssign = this.snapshot(booking);
+
     booking.assignedDriverId = driverInfo.id;
     booking.assignedDriverName = driverInfo.name;
     booking.status = 'ASSIGNED';
@@ -2152,6 +2233,14 @@ export class BookingsService {
     booking.assignSource = source;
 
     const saved = await this.bookingRepository.save(booking);
+    // 자동배정이면 사람이 아니라 시스템이 한 일이다 — 그렇게 적어야 나중에 안 헷갈린다.
+    await this.recordChanges(
+      id,
+      beforeAssign,
+      this.snapshot(saved),
+      source === 'auto' ? 'system(자동배정)' : source === 'agent' ? `agent:${assignedByAgentId ?? '?'}` : null,
+      null,
+    );
     // 재배정 시점 기준 최신 진단사 위치로 오지/준오지 뱃지 갱신
     await this.refreshDistanceFlags(saved);
     // 같은 묶음의 미배정 건들을 같은 사람에게 함께 넘긴다 — 자동배정·수동배정·에이전트

@@ -6,6 +6,7 @@ import { BookingsController } from './bookings.controller';
 import { BookingsRedirectController } from './bookings-redirect.controller';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Booking } from './entities/booking.entity';
+import { BookingChangeLog } from './entities/booking-change-log.entity';
 import { SolapiService } from 'src/solapi/solapi.service';
 import { NotificationsService } from 'src/notifications/notifications.service';
 import { Driver } from 'src/drivers/entities/driver.entity';
@@ -23,7 +24,7 @@ import { AdminGuard } from 'src/auth/admin.guard';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Booking, Driver, DriverCancelLog, Inspection, User, SmsBillingLog, DriverAssignmentPenalty]),
+    TypeOrmModule.forFeature([Booking, Driver, DriverCancelLog, Inspection, User, SmsBillingLog, DriverAssignmentPenalty, BookingChangeLog]),
     ConfigModule,
     ReviewsModule,
     OcrModule,
