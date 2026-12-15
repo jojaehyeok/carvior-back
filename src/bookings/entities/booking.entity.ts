@@ -429,6 +429,18 @@ export class Booking {
   @Column({ type: 'timestamp', nullable: true })
   transportCheckedAt: Date | null;
 
+  /*
+    조합임원 신청 여부.
+
+    선착순 무료 자리를 세는 근거다. 이 표시가 없으면 "몇 자리 남았는지"를 알 수 없어
+    화면에 멈춘 숫자를 띄우게 되는데, 그건 거짓말이 된다.
+
+    ⚠ 신청자가 스스로 체크하는 값이라 증빙이 아니다. 실제 조합임원인지는 사람이
+      확인한다 — 여기서 막지 않는 이유는, 막으려면 조합원 명부가 필요한데 없기 때문이다.
+  */
+  @Column({ type: 'boolean', default: false })
+  unionMember: boolean;
+
   @CreateDateColumn()
   createdAt: Date;
 

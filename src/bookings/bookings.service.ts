@@ -487,11 +487,39 @@ export class BookingsService {
     return base;
   }
 
+/*
+    조합임원 선착순 무료 자리.
+
+    이 수가 여기 한 곳에만 있고 화면은 서버가 준 값을 그대로 쓴다. 양쪽에 적어 두면
+    한쪽만 고치는 날이 오고, 그러면 "남았다"는 화면과 "끝났다"는 서버가 싸운다.
+  */
+  static readonly UNION_FREE_LIMIT = 5;
+
+  /**
+   * 선착순 무료 자리가 몇 개 남았는지.
+   *
+   * 취소된 건은 빼고 센다 — 넣고 바로 취소해서 자리를 막는 걸 막는다.
+   */
+  async countUnionFree(): Promise<{ used: number; limit: number; remaining: number }> {
+    const limit = BookingsService.UNION_FREE_LIMIT;
+    const used = await this.bookingRepository.count({
+      where: { unionMember: true, status: Not('CANCELLED') },
+    });
+    return { used, limit, remaining: Math.max(0, limit - used) };
+  }
+
   async create(data: Partial<Booking>): Promise<Booking & { restricted?: boolean }> {
     // 계좌이체 신청은 버튼만 누르면 여기로 들어와서 실제 입금 여부를 알 수 없다 —
     // depositConfirmed를 false로 강제해두고, 관리자가 confirmDeposit()을 호출하기 전까지
     // 자동배정/브로드캐스트를 보류한다. 그 외(카드 결제 성공 콜백, 일반 접수 등)는 그대로 true.
-    const pendingDeposit = data.paymentMethod === 'BANK_TRANSFER';
+    /*
+      ⚠ 0원 건은 입금 대기로 두지 않는다.
+
+      계좌이체 건은 입금을 확인할 때까지 자동배정·브로드캐스트를 보류하는데, 무료 건은
+      입금할 사람이 없어서 영영 보류 상태로 멈춘다 — 접수는 됐는데 아무도 안 가는,
+      제일 알아채기 어려운 실패다. (조합임원 선착순 무료가 이 경우다.)
+    */
+    const pendingDeposit = data.paymentMethod === 'BANK_TRANSFER' && !!data.amount;
     const booking = this.bookingRepository.create({ ...data, depositConfirmed: !pendingDeposit });
     // 상품 구분이 안 실려 들어온 접수는 출처로 기본값을 잡아준다(명시적으로 온 값은 건드리지 않음).
     // 딜바타 제휴검차는 딜러 본인이 의뢰한 건이라 리포트가 딜러에게 가야 하므로 비대면검차.
