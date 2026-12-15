@@ -3,6 +3,7 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
   Get,
   NotFoundException,
   Param,
@@ -518,5 +519,43 @@ export class PartnerApiController {
     assertScope(req.partnerClient, 'inspections:read');
     const data = await this.reviewsService.findAll(partner);
     return { data, count: Array.isArray(data) ? data.length : 0 };
+  }
+
+  /**
+   * 배정 초기화 — 붙여 둔 평가사를 떼고 다시 배정 대기(PENDING)로 돌린다.
+   *
+   * 왜 '다른 사람으로 바꾸기'(assign)만으로 안 되나.
+   * 바꾸려면 **지금 고를 수 있는 사람**이 있어야 한다. 담당 지역에 남은 사람이 없거나
+   * 다 쉬는 중이면 상사는 잘못 붙은 평가사를 떼지도 못한 채 그 사람이 오기를 기다리게
+   * 된다. 떼는 것과 붙이는 것은 따로여야 한다.
+   *
+   * 자동배정을 다시 태우지는 않는다 — 방금 뗀 사람이 제일 가까우면 그대로 다시 붙어서,
+   * 상사 눈에는 아무 일도 안 일어난 것으로 보인다. PENDING 으로만 돌려 두고 누구를
+   * 부를지는 사람이 고르게 둔다.
+   *
+   * 끝난 건·취소된 건은 막는다. 끝난 건의 담당을 지우면 리포트와 정산이 가리키는
+   * 사람이 사라진다.
+   */
+  @UseGuards(PartnerOAuthGuard)
+  @Delete(':partner/inspections/:id/assign')
+  async unassignInspection(
+    @Param('partner') partner: string,
+    @Param('id') id: string,
+    @Req() req: { partnerClient?: PartnerTokenPayload },
+  ) {
+    assertScope(req.partnerClient, 'inspection:write');
+    const booking = await this.ownBooking(partner, id);
+    if (booking.status === 'COMPLETED' || booking.status === 'CANCELLED') {
+      throw new BadRequestException('이미 끝났거나 취소된 건은 배정을 바꿀 수 없습니다.');
+    }
+    if (!booking.assignedDriverId && !booking.assignedDriverName) {
+      // 두 번 눌렀거나 그 사이 누가 먼저 뗀 경우 — 실패로 볼 일이 아니다
+      return booking;
+    }
+    return this.bookingsService.update(booking.id, {
+      status: 'PENDING',
+      assignedDriverId: null,
+      assignedDriverName: null,
+    });
   }
 }
