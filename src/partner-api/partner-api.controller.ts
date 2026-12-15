@@ -255,6 +255,8 @@ export class PartnerApiController {
         statusLabel: STATUS_LABELS[b.status] ?? b.status,
         preferredDateTime: b.preferredDateTime,
         assignedDriverName: b.assignedDriverName ?? null,
+        // 이름만으로는 동명이인을 못 가린다. 평가사별 기록을 쌓으려면 번호가 있어야 한다.
+        assignedDriverId: b.assignedDriverId ?? null,
         dealerName: b.dealerName ?? null,
         mileage: inspection?.mileage ?? null,
         // 리포트가 아직 없으면 null — 진단 완료 전이거나 평가사가 제출 전이다
