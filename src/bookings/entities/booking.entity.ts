@@ -441,19 +441,6 @@ export class Booking {
   @Column({ type: 'boolean', default: false })
   unionMember: boolean;
 
-  /*
-    조합임원 무료를 쓰신 상사의 사업자등록번호(숫자만, 하이픈 없이).
-
-    무료는 "상사별 1건 · 전체 5개 상사"다. 그 '상사별'을 가리는 값이 이것이다.
-    상호를 받지 않는 이유 — 손으로 치는 값이라 "애니원모터스"·"애니원 모터스"·
-    "(주)애니원모터스" 로 갈려서, 한 상사가 세 번 쓰고도 아무도 모른다. 번호는
-    나라가 매긴 유일값이라 흔들리지 않는다.
-
-    ⚠ type 을 꼭 적는다. nullable 컬럼에 string|null 만 쓰면 서버가 안 뜬다.
-  */
-  @Column({ type: 'varchar', length: 20, nullable: true })
-  unionBizNumber: string | null;
-
   @CreateDateColumn()
   createdAt: Date;
 

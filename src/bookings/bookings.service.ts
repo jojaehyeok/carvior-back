@@ -492,99 +492,27 @@ export class BookingsService {
   }
 
 /*
-    조합임원 무료 자리 — **상사별 1건, 전체 5개 상사**.
+    조합임원 선착순 무료 자리.
 
     이 수가 여기 한 곳에만 있고 화면은 서버가 준 값을 그대로 쓴다. 양쪽에 적어 두면
     한쪽만 고치는 날이 오고, 그러면 "남았다"는 화면과 "끝났다"는 서버가 싸운다.
-
-    왜 '선착순 5분'이 아니라 '상사별 1건'인가 — 5분으로 두면 천장이 사람 다섯이라,
-    한 상사가 다섯 대를 넣고 끝날 수 있다. 그러면 써 보신 상사가 하나뿐이다.
   */
   static readonly UNION_FREE_LIMIT = 5;
 
-  /** 상사 하나가 쓸 수 있는 무료 건수. */
-  static readonly UNION_FREE_PER_SHOP = 1;
-
-  /** 사업자등록번호에서 숫자만 — 하이픈을 넣어 치신 분과 아닌 분이 같은 값이 되게. */
-  static bizDigits(value: unknown): string {
-    return String(value ?? '').replace(/[^0-9]/g, '');
-  }
-
   /**
-   * 무료 자리가 몇 개 남았는지, 그리고 **이 상사가 이미 썼는지**.
+   * 선착순 무료 자리가 몇 개 남았는지.
    *
    * 취소된 건은 빼고 센다 — 넣고 바로 취소해서 자리를 막는 걸 막는다.
-   *
-   * ⚠ `amount: 0` 까지 보고 센다. unionMember 만 보면 **특가 99,000원으로 내신 건도**
-   *   무료 자리를 먹는다 — 자리가 끝난 뒤에 들어온 특가 건까지 used 로 세어져서,
-   *   화면의 "몇 자리 남음"이 실제보다 적게 나온다.
-   *
-   * @param bizNumber 조합임원이 적으신 사업자등록번호. 없으면 shopUsed 는 늘 false.
    */
-  async countUnionFree(bizNumber?: string): Promise<{
-    used: number;
-    limit: number;
-    remaining: number;
-    /** 이 사업자등록번호로 이미 무료를 쓰셨는가. */
-    shopUsed: boolean;
-  }> {
+  async countUnionFree(): Promise<{ used: number; limit: number; remaining: number }> {
     const limit = BookingsService.UNION_FREE_LIMIT;
     const used = await this.bookingRepository.count({
-      where: { unionMember: true, amount: 0, status: Not('CANCELLED') },
+      where: { unionMember: true, status: Not('CANCELLED') },
     });
-
-    const digits = BookingsService.bizDigits(bizNumber);
-    const shopUsed =
-      digits.length >= 10 &&
-      (await this.bookingRepository.count({
-        where: { unionMember: true, amount: 0, unionBizNumber: digits, status: Not('CANCELLED') },
-      })) >= BookingsService.UNION_FREE_PER_SHOP;
-
-    return { used, limit, remaining: Math.max(0, limit - used), shopUsed };
-  }
-
-  /**
-   * 무료로 받아도 되는 건인지 서버가 다시 본다.
-   *
-   * 화면이 "0자리 남음"을 띄워도 요청을 직접 보내면 그만이라, 여기서 막지 않으면
-   * 무료 자리가 몇 개든 뚫린다. 금액을 조용히 특가로 바꾸지는 않는다 — 화면에
-   * 0원이라고 적어 놓고 99,000원짜리로 접수하면, 그 차이를 아무도 모른 채
-   * 청구서에서 처음 만나게 된다. 막고 사유를 말한다.
-   *
-   * @returns 막아야 하면 그 사유, 괜찮으면 null
-   */
-  private async whyUnionFreeRefused(bizNumber: string): Promise<string | null> {
-    if (bizNumber.length < 10) {
-      return '조합임원 무료로 접수하시려면 사업자등록번호를 적어 주세요.';
-    }
-    const { remaining, shopUsed } = await this.countUnionFree(bizNumber);
-    if (shopUsed) {
-      return '이 상사는 무료 검차를 이미 쓰셨습니다. 화면을 새로고침한 뒤 조합임원 특가로 접수해 주세요.';
-    }
-    if (remaining <= 0) {
-      return '무료 자리가 모두 찼습니다. 화면을 새로고침한 뒤 조합임원 특가로 접수해 주세요.';
-    }
-    return null;
+    return { used, limit, remaining: Math.max(0, limit - used) };
   }
 
   async create(data: Partial<Booking>): Promise<Booking & { restricted?: boolean }> {
-    /*
-      조합임원 무료 건은 서버가 다시 본다.
-
-      금액을 화면이 계산해서 보내기 때문에, 여기서 안 보면 자리가 몇 개든 뚫린다 —
-      0원짜리 요청을 그냥 보내면 그대로 0원으로 접수된다. 접수를 만들기 **전에**
-      막는다. 저장한 뒤에 되돌리면 그사이 자동배정이 평가사에게 나가 있다.
-    */
-    if (data.unionMember) {
-      const digits = BookingsService.bizDigits(data.unionBizNumber);
-      // 모양을 여기서 한 번 맞춰 둔다 — 세는 쪽과 저장하는 쪽이 같은 글자여야 한다.
-      data = { ...data, unionBizNumber: digits || null };
-
-      if (!data.amount) {
-        const refused = await this.whyUnionFreeRefused(digits);
-        if (refused) throw new BadRequestException(refused);
-      }
-    }
     // 계좌이체 신청은 버튼만 누르면 여기로 들어와서 실제 입금 여부를 알 수 없다 —
     // depositConfirmed를 false로 강제해두고, 관리자가 confirmDeposit()을 호출하기 전까지
     // 자동배정/브로드캐스트를 보류한다. 그 외(카드 결제 성공 콜백, 일반 접수 등)는 그대로 true.

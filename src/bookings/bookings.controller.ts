@@ -213,17 +213,14 @@ export class BookingsController {
   }
 
   /**
-   * 조합임원 무료 — 남은 자리, 그리고 이 상사가 이미 썼는지.
+   * 조합임원 선착순 무료 — 남은 자리.
    *
-   * 홈 팝업과 신청 폼이 로그인 전에 읽는다. 돌려주는 것이 숫자 몇 개뿐이라 열어 둔다.
-   *
-   * bizNumber 를 주면 그 상사가 이미 썼는지(shopUsed)까지 같이 본다. 번호를 모르는
-   * 쪽(홈 팝업)은 안 주면 되고, 그때 shopUsed 는 늘 false 다.
+   * 홈 팝업과 신청 폼이 로그인 전에 읽는다. 돌려주는 것이 숫자 세 개뿐이라 열어 둔다.
    */
   @Public('홈 팝업·신청 폼이 로그인 전에 남은 자리를 읽는다')
   @Get('union-free-count')
-  async unionFreeCount(@Query('bizNumber') bizNumber?: string) {
-    return this.bookingsService.countUnionFree(bizNumber);
+  async unionFreeCount() {
+    return this.bookingsService.countUnionFree();
   }
 
   // POST: 간편 신청 저장
