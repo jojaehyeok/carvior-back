@@ -40,6 +40,15 @@ function parseInspectionData(raw: unknown) {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
+/**
+ * 사업자등록번호에서 숫자만 남긴다.
+ *
+ * 같은 번호를 "123-45-67890" 으로도, "1234567890" 으로도 적어 두신다. 글자 그대로
+ * 비교하면 같은 상사가 갈리는데 화면에는 아무 말이 없어서 아무도 모른다.
+ */
+function digitsOnly(v: unknown): string {
+  return (v ?? '').toString().replace(/[^0-9]/g, '');
+}
 @Injectable()
 export class StoreItemsService {
   constructor(
@@ -151,15 +160,56 @@ export class StoreItemsService {
    *
    * 승인 안 된 회원·상호명이 빈 회원은 전과 똑같이 자기 것만 본다.
    */
+  /**
+   * 마이페이지에 뿌릴 내 매물 — **같은 상사 사람이 올린 것까지** 같이 준다.
+   *
+   * 담당자가 쉬거나 그만두면 그 차를 아무도 못 건드리던 것을 풀기 위한 것이다.
+   *
+   * 무엇으로 같은 상사라고 보는가 (2026-12-17, 유저 결정)
+   * ------------------------------------------------
+   * **사업자등록번호가 첫째다.** 나라가 준 번호라 한 상사에 하나뿐이고, 하이픈만
+   * 떼면 비교가 끝난다. 상호는 회원이 직접 치는 글자라 "애니원모터스"와
+   * "애니원 모터스"가 다른 상사로 갈렸다 — 그게 조용한 실패라 더 나빴다.
+   * 무엇보다 상호는 흉내낼 수 있지만 사업자번호는 승인할 때 등록증과 대조한 값이다.
+   *
+   * 번호가 비어 있는 분이 섞여 있어서 번호 하나로만 묶지 않는다. 그렇게 하면 그분들은
+   * 아무와도 안 묶이는데, 화면에는 아무 말이 없어서 아무도 모른다. 그래서 2단이다 —
+   * **번호가 양쪽 다 있으면 번호로, 내 번호가 비어 있으면 예전처럼 상호로.**
+   *
+   * ⚠ 어느 쪽이든 딜러 승인(dealerStatus=approved)을 반드시 끼운다. 승인은 카비어가
+   *   사업자등록증을 보고 내주는 것이라, 거기까지가 믿을 수 있는 선이다.
+   */
   async findByUser(userId: number): Promise<any[]> {
     const me = await this.dataSource.query(
-      `SELECT companyName, dealerStatus FROM users WHERE id = ? LIMIT 1`,
+      `SELECT companyName, businessNumber, dealerStatus FROM users WHERE id = ? LIMIT 1`,
       [userId],
     );
+
+    const approved = me?.[0]?.dealerStatus === 'approved';
+    // 숫자만 남긴다 — 같은 번호를 "123-45-67890" 과 "1234567890" 으로 적어 두신다.
+    const bizNo: string | null =
+      approved && digitsOnly(me?.[0]?.businessNumber).length >= 10
+        ? digitsOnly(me[0].businessNumber)
+        : null;
     const shop: string | null =
-      me?.[0]?.dealerStatus === 'approved' && String(me[0].companyName ?? '').trim()
+      approved && !bizNo && String(me?.[0]?.companyName ?? '').trim()
         ? String(me[0].companyName).trim()
         : null;
+
+    /*
+      같은 상사를 가리는 조건 한 줄.
+
+      사업자번호 쪽은 DB 에서도 하이픈을 떼고 본다 — 저장된 글자가 제각각이라
+      그대로 비교하면 같은 상사가 갈린다. 길이로 한 번 더 거르는 이유: 숫자를
+      덜 적어 두신 칸(빈 칸·"-" 만 있는 칸)이 서로 묶여 버리면 남의 상사 매물이 보인다.
+    */
+    const sameShop = bizNo
+      ? `OR (su.dealerStatus = 'approved'
+          AND LENGTH(REPLACE(REPLACE(IFNULL(su.businessNumber, ''), '-', ''), ' ', '')) >= 10
+          AND REPLACE(REPLACE(su.businessNumber, '-', ''), ' ', '') = ?)`
+      : shop
+        ? "OR (su.dealerStatus = 'approved' AND su.companyName = ?)"
+        : '';
 
     // findAll()과 동일하게 inspections를 JOIN해서 hasReport/carHash를 계산해야 함.
     // repo.find()로 store_items 원본만 반환하면 hasReport가 항상 기본값(false)이라
@@ -174,10 +224,10 @@ export class StoreItemsService {
       ${INSPECTION_JOIN}
       LEFT JOIN users su ON su.id = si.userId
       WHERE si.userId = ?
-        ${shop ? "OR (su.dealerStatus = 'approved' AND su.companyName = ?)" : ''}
+        ${sameShop}
       ORDER BY si.registeredAt DESC
       `,
-      shop ? [userId, userId, shop] : [userId, userId],
+      bizNo ? [userId, userId, bizNo] : shop ? [userId, userId, shop] : [userId, userId],
     );
     for (const r of rows) {
       r.inspectionData = parseInspectionData(r.inspectionData);
@@ -186,7 +236,6 @@ export class StoreItemsService {
     }
     return rows;
   }
-
   async findOne(id: number): Promise<StoreItem> {
     const item = await this.repo.findOneBy({ id });
     if (!item) throw new NotFoundException(`스토어 아이템 ${id}를 찾을 수 없습니다.`);
