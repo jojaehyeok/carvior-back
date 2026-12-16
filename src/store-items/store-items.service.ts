@@ -181,35 +181,30 @@ export class StoreItemsService {
    */
   async findByUser(userId: number): Promise<any[]> {
     const me = await this.dataSource.query(
-      `SELECT companyName, businessNumber, dealerStatus FROM users WHERE id = ? LIMIT 1`,
+      `SELECT shopBizNumber, shopStatus FROM users WHERE id = ? LIMIT 1`,
       [userId],
     );
 
-    const approved = me?.[0]?.dealerStatus === 'approved';
-    // 숫자만 남긴다 — 같은 번호를 "123-45-67890" 과 "1234567890" 으로 적어 두신다.
-    const bizNo: string | null =
-      approved && digitsOnly(me?.[0]?.businessNumber).length >= 10
-        ? digitsOnly(me[0].businessNumber)
-        : null;
-    const shop: string | null =
-      approved && !bizNo && String(me?.[0]?.companyName ?? '').trim()
-        ? String(me[0].companyName).trim()
-        : null;
-
     /*
-      같은 상사를 가리는 조건 한 줄.
+      같은 상사를 가리는 조건 — **승인된 소속만** 본다.
 
-      사업자번호 쪽은 DB 에서도 하이픈을 떼고 본다 — 저장된 글자가 제각각이라
-      그대로 비교하면 같은 상사가 갈린다. 길이로 한 번 더 거르는 이유: 숫자를
-      덜 적어 두신 칸(빈 칸·"-" 만 있는 칸)이 서로 묶여 버리면 남의 상사 매물이 보인다.
+      전에는 상호나 사업자번호가 같으면 같은 상사로 보고 열어 줬다. 그게 틀렸다:
+      값이 같은 것과 그 상사 사람인 것은 다르고, 남의 상사 번호를 자기 계정에 적은
+      사람에게도 그대로 열렸다 — 확인한 사람이 아무도 없었기 때문이다.
+
+      이제는 사무장이 승인한 소속(shopStatus='approved')만 묶는다. 번호가 같아도
+      승인 전에는 자기 매물만 보인다. 비어 있는 번호끼리 묶이지 않게 길이도 본다.
     */
+    const bizNo: string | null =
+      me?.[0]?.shopStatus === 'approved' && digitsOnly(me?.[0]?.shopBizNumber).length >= 10
+        ? digitsOnly(me[0].shopBizNumber)
+        : null;
+
     const sameShop = bizNo
-      ? `OR (su.dealerStatus = 'approved'
-          AND LENGTH(REPLACE(REPLACE(IFNULL(su.businessNumber, ''), '-', ''), ' ', '')) >= 10
-          AND REPLACE(REPLACE(su.businessNumber, '-', ''), ' ', '') = ?)`
-      : shop
-        ? "OR (su.dealerStatus = 'approved' AND su.companyName = ?)"
-        : '';
+      ? `OR (su.shopStatus = 'approved'
+          AND LENGTH(REPLACE(REPLACE(IFNULL(su.shopBizNumber, ''), '-', ''), ' ', '')) >= 10
+          AND REPLACE(REPLACE(su.shopBizNumber, '-', ''), ' ', '') = ?)`
+      : '';
 
     // findAll()과 동일하게 inspections를 JOIN해서 hasReport/carHash를 계산해야 함.
     // repo.find()로 store_items 원본만 반환하면 hasReport가 항상 기본값(false)이라
@@ -227,7 +222,7 @@ export class StoreItemsService {
         ${sameShop}
       ORDER BY si.registeredAt DESC
       `,
-      bizNo ? [userId, userId, bizNo] : shop ? [userId, userId, shop] : [userId, userId],
+      bizNo ? [userId, userId, bizNo] : [userId, userId],
     );
     for (const r of rows) {
       r.inspectionData = parseInspectionData(r.inspectionData);

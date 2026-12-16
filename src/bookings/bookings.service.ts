@@ -492,27 +492,122 @@ export class BookingsService {
   }
 
 /*
-    조합임원 선착순 무료 자리.
+    무료 검차 자리 — **상사별 1건, 전체 5개 상사**.
 
     이 수가 여기 한 곳에만 있고 화면은 서버가 준 값을 그대로 쓴다. 양쪽에 적어 두면
     한쪽만 고치는 날이 오고, 그러면 "남았다"는 화면과 "끝났다"는 서버가 싸운다.
+
+    왜 '선착순 5분'이 아니라 '상사별 1건'인가 — 5분으로 두면 천장이 사람 다섯이라
+    한 상사가 다섯 대를 넣고 끝날 수 있다. 그러면 써 보신 상사가 하나뿐이다.
   */
   static readonly UNION_FREE_LIMIT = 5;
 
+  /** 상사 하나가 쓸 수 있는 무료 건수. */
+  static readonly UNION_FREE_PER_SHOP = 1;
+
+  /** 사업자등록번호에서 숫자만 — 세는 쪽과 저장하는 쪽이 같은 글자여야 한다. */
+  private static bizDigits(value: unknown): string {
+    return String(value ?? '').replace(/[^0-9]/g, '');
+  }
+
   /**
-   * 선착순 무료 자리가 몇 개 남았는지.
+   * 이 계정이 무료를 쓸 자격이 있는지 — **승인된 소속의 사업자등록번호**를 돌려준다.
+   *
+   * 번호를 화면에서 받지 않는 이유: 손으로 치면 아무 번호나 적고 상사별 1건을
+   * 우회할 수 있어서 검증이 안 된다. 사무장이 승인한 값만 쓴다.
+   */
+  private async approvedShopBizNumber(userId?: number | null): Promise<string> {
+    if (!userId || !Number.isFinite(Number(userId))) return '';
+    const user = await this.userRepository.findOne({
+      where: { id: Number(userId) },
+      select: { id: true, shopStatus: true, shopBizNumber: true },
+    });
+    if (user?.shopStatus !== 'approved') return '';
+    const digits = BookingsService.bizDigits(user.shopBizNumber);
+    return digits.length >= 10 ? digits : '';
+  }
+
+  /**
+   * 무료 자리가 몇 개 남았는지, 그리고 이 분이 쓸 수 있는지.
    *
    * 취소된 건은 빼고 센다 — 넣고 바로 취소해서 자리를 막는 걸 막는다.
+   *
+   * ⚠ `amount: 0` 까지 보고 센다. unionMember 만 보면 **특가 99,000원으로 내신 건도**
+   *   무료 자리를 먹어서, 화면의 "몇 자리 남음"이 실제보다 적게 나온다.
    */
-  async countUnionFree(): Promise<{ used: number; limit: number; remaining: number }> {
+  async countUnionFree(userId?: number | null): Promise<{
+    used: number;
+    limit: number;
+    remaining: number;
+    /** 승인된 소속이 있는가 — 없으면 무료 대상이 아니다(로그인 전 포함). */
+    eligible: boolean;
+    /** 이 상사가 이미 무료를 쓰셨는가. */
+    shopUsed: boolean;
+  }> {
     const limit = BookingsService.UNION_FREE_LIMIT;
     const used = await this.bookingRepository.count({
-      where: { unionMember: true, status: Not('CANCELLED') },
+      where: { unionMember: true, amount: 0, status: Not('CANCELLED') },
     });
-    return { used, limit, remaining: Math.max(0, limit - used) };
+
+    const biz = await this.approvedShopBizNumber(userId);
+    const shopUsed =
+      !!biz &&
+      (await this.bookingRepository.count({
+        where: { unionMember: true, amount: 0, unionBizNumber: biz, status: Not('CANCELLED') },
+      })) >= BookingsService.UNION_FREE_PER_SHOP;
+
+    return { used, limit, remaining: Math.max(0, limit - used), eligible: !!biz, shopUsed };
+  }
+
+  /**
+   * 무료로 받아도 되는 건인지 서버가 다시 본다.
+   *
+   * 화면이 "0자리 남음"을 띄워도 요청을 직접 보내면 그만이라, 여기서 막지 않으면
+   * 무료 자리가 몇 개든 뚫린다. 금액을 조용히 특가로 바꾸지는 않는다 — 화면에
+   * 0원이라고 적어 놓고 99,000원짜리로 접수하면 그 차이를 청구서에서 처음 만난다.
+   *
+   * @returns 막아야 하면 사유, 괜찮으면 그 상사의 사업자등록번호
+   */
+  private async checkUnionFree(userId?: number | null): Promise<{ biz?: string; refused?: string }> {
+    const biz = await this.approvedShopBizNumber(userId);
+    if (!biz) {
+      return {
+        refused:
+          '무료 검차는 소속 상사가 승인된 계정만 신청하실 수 있습니다. 로그인 후 마이페이지에서 소속을 신청해 주세요.',
+      };
+    }
+    const { remaining, shopUsed } = await this.countUnionFree(userId);
+    if (shopUsed) {
+      return { refused: '이 상사는 무료 검차를 이미 쓰셨습니다. 화면을 새로고침한 뒤 조합임원 특가로 접수해 주세요.' };
+    }
+    if (remaining <= 0) {
+      return { refused: '무료 자리가 모두 찼습니다. 화면을 새로고침한 뒤 조합임원 특가로 접수해 주세요.' };
+    }
+    return { biz };
   }
 
   async create(data: Partial<Booking>): Promise<Booking & { restricted?: boolean }> {
+    /*
+      무료 건은 서버가 다시 본다.
+
+      금액을 화면이 계산해서 보내기 때문에, 여기서 안 보면 자리가 몇 개든 뚫린다 —
+      0원짜리 요청을 그냥 보내면 그대로 0원으로 접수된다. 접수를 만들기 **전에**
+      막는다. 저장한 뒤에 되돌리면 그사이 자동배정이 평가사에게 나가 있다.
+
+      상사 번호는 접수에 실린 번호가 아니라 **그 계정의 승인된 소속**에서 읽는다.
+      unionUserId 는 저장하지 않는다 — 가리는 값은 번호 하나면 된다.
+    */
+    if (data.unionMember && !data.amount) {
+      const { biz, refused } = await this.checkUnionFree((data as { unionUserId?: number }).unionUserId);
+      if (refused) throw new BadRequestException(refused);
+      data = { ...data, unionBizNumber: biz ?? null };
+    }
+    // 엔티티에 없는 칸이라 저장은 안 되지만, 응답에 실려 나가지 않게 여기서 턴다.
+    if ('unionUserId' in data) {
+      const trimmed: Record<string, unknown> = { ...data };
+      delete trimmed.unionUserId;
+      data = trimmed as Partial<Booking>;
+    }
     // 계좌이체 신청은 버튼만 누르면 여기로 들어와서 실제 입금 여부를 알 수 없다 —
     // depositConfirmed를 false로 강제해두고, 관리자가 confirmDeposit()을 호출하기 전까지
     // 자동배정/브로드캐스트를 보류한다. 그 외(카드 결제 성공 콜백, 일반 접수 등)는 그대로 true.

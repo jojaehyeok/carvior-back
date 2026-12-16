@@ -79,6 +79,51 @@ export class User {
   @Column({ default: 'none' })
   dealerStatus: string; // 'none' | 'pending' | 'approved' | 'rejected'
 
+  /*
+    ──────────────── 소속 상사 ────────────────
+
+    "이 사람이 이 상사 사람이다"를 **누가 확인했는지** 남기는 자리다.
+
+    전에는 이런 상태가 아예 없었다. 그래서 상호나 사업자번호가 같으면 같은 상사로
+    보고 매물을 열어 줬는데, 그러면 남의 상사 번호를 계정에 적은 사람에게도 열린다 —
+    확인한 사람이 아무도 없기 때문이다. 값이 같은 것과 그 상사 사람인 것은 다르다.
+
+    사무장이 승인한다. 딜러는 상사에 소속된 경우가 많고 사무장은 사무실에 상주하니,
+    누가 우리 상사 사람인지는 사무장이 가장 잘 안다. 사무장 자격 자체는 카비어
+    운영자가 사업자등록증을 보고 한 번 승인한다(officeStatus) — 안 그러면 아무나
+    사무장으로 가입해서 남의 사업자번호의 주인이 된다.
+  */
+
+  /**
+   * 사무장(상사 사무실 관리자) 자격.
+   *
+   * 'approved' 인 사람의 shopBizNumber 가 **그 상사의 주인**이다. 주인이 있어야
+   * 그 번호로 들어온 소속 신청을 승인할 사람이 생긴다.
+   */
+  @Column({ type: 'varchar', default: 'none' })
+  officeStatus: string; // 'none' | 'pending' | 'approved' | 'rejected'
+
+  /** 소속 상사 승인 상태. 'approved' 전에는 같은 상사 자료가 아무것도 안 열린다. */
+  @Column({ type: 'varchar', default: 'none' })
+  shopStatus: string; // 'none' | 'pending' | 'approved' | 'rejected'
+
+  /**
+   * 소속 상사를 가리는 사업자등록번호(숫자만, 하이픈 없이).
+   *
+   * ⚠ businessNumber 와 **따로 둔다.** 그쪽은 딜러 신청 때 받은 세금계산서용 값이고
+   *   이미 다른 데서 쓰이고 있다. 한 칸을 둘로 쓰면 둘 중 하나를 고치는 날 다른 쪽이
+   *   조용히 틀어진다 — 소속은 돈이 걸린 자리라 그 조용함이 제일 위험하다.
+   */
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  shopBizNumber: string | null;
+
+  /** 소속을 승인한 사람(사무장 또는 카비어 운영자)의 회원번호. */
+  @Column({ type: 'int', nullable: true })
+  shopApprovedBy: number | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  shopApprovedAt: Date | null;
+
   // 광고성 정보 수신 동의 — 정보통신망법상 별도 opt-in, 가입 시 기본 미동의
   @Column({ default: false })
   marketingConsent: boolean;

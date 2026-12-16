@@ -441,6 +441,19 @@ export class Booking {
   @Column({ type: 'boolean', default: false })
   unionMember: boolean;
 
+  /*
+    무료 검차를 쓰신 상사의 사업자등록번호(숫자만).
+
+    무료는 "상사별 1건 · 전체 5개 상사"라 상사를 가릴 값이 필요하다. 이 값은
+    **접수 폼에서 받지 않는다** — 손으로 치면 아무 번호나 적고 상사별 1건을
+    우회할 수 있어서 검증이 안 된다. 로그인한 계정의 **승인된 소속**에서 읽는다
+    (users.shopStatus='approved' 인 shopBizNumber). 사무장이 확인한 값이다.
+
+    ⚠ type 을 꼭 적는다. nullable 컬럼에 string|null 만 쓰면 서버가 안 뜬다.
+  */
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  unionBizNumber: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

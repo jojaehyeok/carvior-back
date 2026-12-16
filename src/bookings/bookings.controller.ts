@@ -213,14 +213,19 @@ export class BookingsController {
   }
 
   /**
-   * 조합임원 선착순 무료 — 남은 자리.
+   * 무료 검차 — 남은 자리, 그리고 이 분이 쓸 수 있는지.
    *
-   * 홈 팝업과 신청 폼이 로그인 전에 읽는다. 돌려주는 것이 숫자 세 개뿐이라 열어 둔다.
+   * 홈 팝업과 신청 폼이 로그인 전에 읽는다. 돌려주는 것이 숫자 몇 개뿐이라 열어 둔다.
+   *
+   * userId 를 주면 그 계정의 **승인된 소속**으로 자격(eligible)과 그 상사가 이미
+   * 썼는지(shopUsed)까지 본다. 번호를 받지 않는 이유 — 손으로 치면 아무 번호나 적고
+   * 상사별 1건을 우회할 수 있다. 남의 userId 를 넣어도 새어 나가는 것은 "그 상사가
+   * 무료를 썼는지" 참·거짓 하나뿐이다.
    */
   @Public('홈 팝업·신청 폼이 로그인 전에 남은 자리를 읽는다')
   @Get('union-free-count')
-  async unionFreeCount() {
-    return this.bookingsService.countUnionFree();
+  async unionFreeCount(@Query('userId') userId?: string) {
+    return this.bookingsService.countUnionFree(userId ? Number(userId) : null);
   }
 
   // POST: 간편 신청 저장
