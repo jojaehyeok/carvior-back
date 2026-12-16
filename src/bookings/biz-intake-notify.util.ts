@@ -73,3 +73,76 @@ export async function notifyBizIntake(b: BizIntakeInput): Promise<void> {
     console.warn(`[비즈 알림] ${source} 상사에 닿지 못했습니다 — ${e instanceof Error ? e.message : String(e)}`);
   }
 }
+
+/**
+ * 이미 접수된 건이 바뀌었다 — 그 상사에게만 알린다.
+ *
+ * 평가사가 차주와 시간을 조율하거나, 담당이 바뀌거나, 취소되는 일이 접수 뒤에 생긴다.
+ * 상사 입장에서는 이게 접수 자체보다 더 봐야 하는 소식이다 — 맡겨 둔 차가 언제
+ * 가는지가 바뀌는 것이라, 모르고 있으면 차주에게 다른 시간을 말하게 된다.
+ *
+ * 무엇이 바뀌었는지까지 적어 보낸다. "변경되었습니다" 한 줄만 가면 목록을 열어
+ * 전후를 외워 두지 않은 채로 비교해야 한다 — 그러느니 안 보는 게 낫다.
+ *
+ * 바뀐 게 없으면 보내지 않는다. 대시보드는 메모 한 줄만 고쳐도 저장을 부르는데,
+ * 그때마다 상사 화면에 알림이 뜨면 금세 아무도 안 본다.
+ */
+export async function notifyBizChange(
+  before: BizChangeSnapshot | null,
+  after: BizChangeSnapshot,
+): Promise<void> {
+  if (!before) return;
+
+  const changed: string[] = [];
+  if (norm(before.preferredDateTime) !== norm(after.preferredDateTime)) changed.push('일정');
+  if (norm(before.assignedDriverName) !== norm(after.assignedDriverName)) changed.push('담당 평가사');
+  if (norm(before.status) !== norm(after.status)) changed.push('진행 상태');
+  if (norm(before.address) !== norm(after.address)) changed.push('방문 장소');
+  if (changed.length === 0) return;
+
+  const key = (process.env.BIZ_INTERNAL_KEY ?? '').trim();
+  if (!key) return;
+  const source = (after.source ?? '').trim();
+  if (!source) return;
+
+  const base = (process.env.BIZ_BASE_URL || 'https://biz.carvior.store').replace(/\/+$/, '');
+
+  try {
+    const res = await fetch(`${base}/api/internal/intake/change`, {
+      method: 'POST',
+      headers: { 'x-internal-key': key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: typeof after.id === 'number' ? after.id : Number(after.id) || undefined,
+        source,
+        carNumber: after.carNumber ?? '',
+        carModel: after.carModel ?? '',
+        changed,
+        preferredDateTime: after.preferredDateTime ?? '',
+        driverName: after.assignedDriverName ?? '',
+        status: after.status ?? '',
+      }),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      console.warn(`[비즈 알림] ${source} 상사에 변경을 띄우지 못했습니다 (HTTP ${res.status}).`);
+    }
+  } catch (e) {
+    console.warn(`[비즈 알림] ${source} 상사에 닿지 못했습니다 — ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+export interface BizChangeSnapshot {
+  id: number | string;
+  source?: string | null;
+  carNumber?: string | null;
+  carModel?: string | null;
+  preferredDateTime?: string | null;
+  assignedDriverName?: string | null;
+  status?: string | null;
+  address?: string | null;
+}
+
+/** null·undefined·빈칸을 한 가지로 본다 — 안 그러면 null→'' 이 '바뀐 것'이 된다. */
+function norm(v: unknown): string {
+  return (v ?? '').toString().trim();
+}

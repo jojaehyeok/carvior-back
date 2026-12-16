@@ -17,7 +17,7 @@ import { DriverAssignmentPenalty } from '../driver-assignment-penalties/driver-a
 import { ReviewsService } from '../reviews/reviews.service';
 import { distanceKm, geocodeAddress, isDriverActiveNow, isLocationFresh, regionMatchDrivers } from './auto-assign.util';
 import { sendIntakeWebhook } from './intake-webhook.util';
-import { notifyBizIntake } from './biz-intake-notify.util';
+import { notifyBizChange, notifyBizIntake } from './biz-intake-notify.util';
 
 // cavior 내에서 source 값을 고정 문자열로 보내는 B2C 신청 경로들 — 이 값들은
 // 발주사 코드가 아니라서 관리자 등록 여부 체크 대상에서 제외한다.
@@ -1567,7 +1567,30 @@ export class BookingsService {
     });
   }
 
+  /**
+   * 접수 건을 고친다.
+   *
+   * 몸통은 updateInner 에 있다. 여기서 껍데기를 한 겹 두른 이유 —
+   * 몸통에 돌아가는 자리(return)가 다섯 군데(취소 네 갈래 + 일반)라, 바뀐 내용을
+   * 알리는 코드를 그 안에 넣으면 다섯 번 적어야 하고 한 군데는 반드시 빠진다.
+   * 앞뒤를 여기서 한 번만 견주면 어느 길로 나가도 같이 걸린다.
+   *
+   * 평가사가 차주와 시간을 조율하는 일이 접수 뒤에 생긴다. 상사는 맡겨 둔 차가
+   * 언제 가는지 모른 채로 차주에게 다른 시간을 말하게 되는데, 그게 제일 나쁘다.
+   */
   async update(
+    id: number,
+    updateData: Parameters<BookingsService['updateInner']>[1],
+  ): Promise<Booking> {
+    // 고치기 전 모습. 기본키 한 번 더 읽는 값이다 — 앞뒤를 견주려면 어차피 필요하다.
+    const before = await this.bookingRepository.findOneBy({ id });
+    const after = await this.updateInner(id, updateData);
+    // 알림이 저장을 막으면 안 된다. 바뀐 게 없으면 저쪽에서 알아서 안 보낸다.
+    notifyBizChange(before, after).catch(() => undefined);
+    return after;
+  }
+
+  private async updateInner(
     id: number,
     updateData: Partial<Booking> & {
       cancelReason?: string;
