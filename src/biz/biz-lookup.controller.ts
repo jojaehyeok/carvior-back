@@ -15,7 +15,11 @@ import { HANDOFF_AUDIENCE, PANEL_AUDIENCE } from './biz-handoff.controller';
  * 소속이 맞으면 바로 넣어 드리고 아니면 신청서를 채워 올린다.
  *
  * 내보내는 것을 최소로 줄였다 —
- *  · 이메일·주소·사업자등록번호는 안 준다. biz 가 쓸 일이 없다.
+ *  · 이메일·주소는 안 준다. biz 가 쓸 일이 없다.
+ *  · 사업자등록번호는 준다(2026-12-17). 어느 상사 사람인지 가리는 열쇠라서다 —
+ *    상호 글자는 손으로 치신 값이라 같은 상사끼리도 제각각이고, 그 실패가 조용하다.
+ *    이것만 따로 조회할 수 있는 자리는 없다. 자기 계정번호를 아는 쪽이 자기 번호를
+ *    돌려받을 뿐이고, 열쇠를 가진 biz 서버만 부를 수 있다.
  *  · 못 찾으면 { found: false } 만 준다. 있는지 없는지 외에 아무것도 흘리지 않는다.
  *  · 계정번호(providerId)를 아는 쪽만 물어볼 수 있다 — 목록으로 훑을 수 없는 모양이다.
  */
@@ -110,8 +114,18 @@ export class BizLookupController {
       userId: user.id,
       name: user.name ?? '',
       phone: user.phone ?? '',
-      /** 딜러 신청을 하실 때 적으신 상호. 상사를 가리는 열쇠가 이것이다. */
+      /** 딜러 신청을 하실 때 적으신 상호. 사업자등록번호가 없을 때 쓰는 열쇠다. */
       companyName: user.companyName ?? '',
+      /**
+       * 사업자등록번호 — 어느 상사 사람인지 가리는 **첫 번째** 열쇠.
+       *
+       * 상호보다 이것이 먼저다. 상호는 손으로 치신 글자라 같은 상사 분들끼리도
+       * "애니원모터스"·"애니원 모터스"·"(주)애니원모터스" 로 갈려서, 깎아서 비교해도
+       * 지점명이 붙으면 못 맞춘다. 이건 나라가 매긴 유일값이라 흔들리지 않는다.
+       *
+       * 모양을 여기서 맞춰 보내지는 않는다 — 받는 쪽(biz)도 숫자만 남겨서 비교한다.
+       */
+      businessNumber: user.businessNumber ?? '',
       /** 'none' | 'pending' | 'approved' | 'rejected' */
       dealerStatus: user.dealerStatus ?? 'none',
       role: user.role ?? 'user',
