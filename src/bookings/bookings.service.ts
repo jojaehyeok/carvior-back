@@ -17,6 +17,7 @@ import { DriverAssignmentPenalty } from '../driver-assignment-penalties/driver-a
 import { ReviewsService } from '../reviews/reviews.service';
 import { distanceKm, geocodeAddress, isDriverActiveNow, isLocationFresh, regionMatchDrivers } from './auto-assign.util';
 import { sendIntakeWebhook } from './intake-webhook.util';
+import { notifyBizIntake } from './biz-intake-notify.util';
 
 // cavior 내에서 source 값을 고정 문자열로 보내는 B2C 신청 경로들 — 이 값들은
 // 발주사 코드가 아니라서 관리자 등록 여부 체크 대상에서 제외한다.
@@ -596,6 +597,19 @@ export class BookingsService {
       restricted: !!restricted,
       unconfirmed: !!saved.unconfirmed,
       dashboardUrl: `${DASHBOARD_BASE_URL}/diagnosis/bookings?searchType=carNumber&searchText=${encodeURIComponent(saved.carNumber)}`,
+    }).catch(() => undefined);
+
+    // 그 발주사가 카비어 비즈를 쓰고 있으면, 그 상사 화면에도 바로 띄운다.
+    // 웹훅과 같은 이유로 await 하지 않는다 — 알림이 접수를 막으면 안 된다.
+    // 발주사 코드로 상사를 못 찾으면 저쪽이 조용히 아무 데도 안 보낸다.
+    notifyBizIntake({
+      id: saved.id,
+      source: saved.source,
+      carNumber: saved.carNumber,
+      carModel: saved.carModel,
+      preferredDateTime: saved.preferredDateTime,
+      address: saved.address,
+      unconfirmed: !!saved.unconfirmed,
     }).catch(() => undefined);
 
     // 관리자(01022856017)에게 새 예약 접수 알림톡 발송 — 건당 비용이 드는 유료 채널이라
