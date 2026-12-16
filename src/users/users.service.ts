@@ -96,12 +96,12 @@ export class UsersService {
     companyName?: string;
     marketingConsent?: boolean;
     /**
-     * 사무장 가입 — 사업자등록증과 사업자등록번호를 들고 온다.
+     * 대표님 가입 — 사업자등록증과 사업자등록번호를 들고 온다.
      *
-     * role 을 따로 만들지 않는다. 사무장도 딜러일 수 있고, 사무장인지는 officeStatus 가
+     * role 을 따로 만들지 않는다. 대표님도 딜러일 수 있고, 어느 자리인지는 shopRole 이
      * 말한다. role 을 늘리면 권한을 보는 자리마다 갈래가 하나씩 늘어난다.
      */
-    officeApply?: boolean;
+    shopOpenApply?: boolean;
     shopBizNumber?: string;
   }): Promise<User & { token: string }> {
     const existing = await this.findByEmail(data.email);
@@ -111,14 +111,14 @@ export class UsersService {
     const isDealer = data.role === 'dealer';
 
     /*
-      사무장 신청은 가입과 같이 받는다 — 가입하고 나서 또 한 번 올리게 하면 그 사이에
-      나간 분이 '사무장도 딜러도 아닌 계정'으로 남는다.
+      상사 개설 신청은 가입과 같이 받는다 — 가입하고 나서 또 한 번 올리게 하면 그 사이에
+      나간 분이 '대표도 딜러도 아닌 계정'으로 남는다.
 
-      여기서 승인하지는 않는다. 사무장은 그 사업자번호의 주인이 되어 남의 소속을
+      여기서 승인하지는 않는다. 대표님은 그 사업자번호의 주인이 되어 남의 소속을
       승인하는 자리라, 카비어 운영자가 사업자등록증을 보고 한 번 확인해야 한다.
     */
     const officeBiz = UsersService.validBizNumber(data.shopBizNumber);
-    const wantsOffice = !!data.officeApply && !!officeBiz && !!data.businessRegUrl;
+    const wantsOffice = !!data.shopOpenApply && !!officeBiz && !!data.businessRegUrl;
     const user = this.repo.create({
       email:             data.email,
       password:          hashed,
@@ -137,10 +137,12 @@ export class UsersService {
       companyName:       data.companyName,
       dealerStatus:      isDealer ? 'pending' : 'none',
       marketingConsent:  data.marketingConsent ?? false,
-      officeStatus:      wantsOffice ? 'pending' : 'none',
+      shopOpenStatus:    wantsOffice ? 'pending' : 'none',
       shopBizNumber:     wantsOffice ? officeBiz : null,
-      // 승인 전에는 소속도 대기다 — 사무장 승인이 곧 자기 소속 승인이 된다.
+      // 승인 전에는 소속도 대기다 — 상사 개설 승인이 곧 대표님 소속 승인이 된다.
       shopStatus:        wantsOffice ? 'pending' : 'none',
+      // 자리는 승인될 때 준다. 신청만 하고 주면 승인 전에 남의 소속을 승인할 수 있다.
+      shopRole:          'none',
     });
     const saved = await this.repo.save(user);
     // save()는 select:false와 무관하게 넘겨받은 객체를 그대로 반환하므로
@@ -364,6 +366,17 @@ export class UsersService {
     return String(value ?? '').replace(/[^0-9]/g, '');
   }
 
+  /**
+   * 소속을 승인할 수 있는 자리인가 — **대표님과 사무장님**.
+   *
+   * 조건을 여기 한 곳에만 둔다. 승인 버튼·명단 보기·대신 승인이 저마다 다른 조건을
+   * 보면, 명단은 보이는데 승인은 안 되는 화면이 생긴다.
+   */
+  private static canApprove(u: User | null | undefined): boolean {
+    if (!u || u.shopStatus !== 'approved') return false;
+    return u.shopRole === 'owner' || u.shopRole === 'manager';
+  }
+
   /** 열 자리가 안 되면 번호로 치지 않는다 — 덜 친 값으로 맞추면 엉뚱한 상사에 붙는다. */
   private static validBizNumber(value: unknown): string {
     const d = UsersService.bizDigits(value);
@@ -371,13 +384,13 @@ export class UsersService {
   }
 
   /**
-   * 사무장 신청 — 사업자등록증을 올리고 카비어 운영자의 승인을 기다린다.
+   * 상사 개설 신청(대표님) — 사업자등록증을 올리고 카비어 운영자의 승인을 기다린다.
    *
-   * 여기서 바로 승인하지 않는 이유: 사무장은 그 사업자번호의 주인이 되어 남의 소속을
+   * 여기서 바로 승인하지 않는 이유: 대표님은 그 사업자번호의 주인이 되어 남의 소속을
    * 승인하는 자리다. 자기가 적은 번호로 바로 주인이 되게 두면, 남의 상사 번호를 적고
    * 그 상사 사람들의 소속을 마음대로 승인할 수 있다.
    */
-  async applyOfficeManager(id: number, data: {
+  async applyShopOwner(id: number, data: {
     businessRegUrl?: string;
     shopBizNumber?: string;
     companyName?: string;
@@ -390,50 +403,83 @@ export class UsersService {
     if (!user) throw new UnauthorizedException('유저를 찾을 수 없습니다.');
 
     /*
-      이미 주인이 있는 번호인지 본다.
+      이미 주인이 있는 번호여도 막지 않고 신청만 올린다.
 
-      한 상사에 사무장이 둘일 수는 있다(실제로 그렇다). 막지 않고 신청만 올린다 —
-      누가 진짜 그 사무실 사람인지는 운영자가 사업자등록증을 보고 가린다. 여기서
-      막으면 먼저 신청한 사람이 그 상사를 영영 잠가 버린다.
+      대표가 바뀌는 일이 있고, 한 상사에 대표가 둘인 경우도 있다. 여기서 막으면 먼저
+      신청한 사람이 그 상사를 영영 잠가 버린다 — 누가 진짜 대표님인지는 운영자가
+      사업자등록증을 보고 가린다.
     */
-    user.officeStatus   = 'pending';
+    user.shopOpenStatus = 'pending';
     user.shopBizNumber  = biz;
     user.businessRegUrl = data.businessRegUrl;
     if (data.companyName) user.companyName = data.companyName;
     return this.repo.save(user);
   }
 
-  /** 운영자 화면이 읽는 사무장 목록 — 승인대기가 먼저 보이게 정렬은 화면에서 한다. */
-  async findOfficeManagers(): Promise<User[]> {
+  /** 운영자 화면이 읽는 상사 개설 신청 목록 — 승인대기가 먼저 보이게 정렬은 화면에서 한다. */
+  async findShopOwners(): Promise<User[]> {
     return this.repo.find({
-      where: [{ officeStatus: 'pending' }, { officeStatus: 'approved' }, { officeStatus: 'rejected' }],
+      where: [{ shopOpenStatus: 'pending' }, { shopOpenStatus: 'approved' }, { shopOpenStatus: 'rejected' }],
       order: { createdAt: 'DESC' },
     });
   }
 
   /**
-   * 사무장 자격 승인·거절 — 카비어 운영자만.
+   * 상사 개설 승인·거절(대표님) — 카비어 운영자만.
    *
-   * 승인하면 그 사람의 소속도 같이 확정한다. 사무장은 자기 상사의 주인인데, 정작
-   * 자기 소속은 '대기'로 남아 있으면 자기 자신을 승인해야 하는 모양이 된다.
+   * 승인하면 그 사람의 소속과 자리도 같이 확정한다. 대표님은 자기 상사의 주인인데,
+   * 정작 자기 소속이 '대기'로 남아 있으면 자기 자신을 승인해야 하는 모양이 된다.
    */
-  async updateOfficeStatus(id: number, status: string, approverId?: number): Promise<User> {
+  async updateShopOpenStatus(id: number, status: string, approverId?: number): Promise<User> {
     const ALLOWED = ['none', 'pending', 'approved', 'rejected'];
     if (!ALLOWED.includes(status)) throw new BadRequestException('잘못된 상태값입니다.');
 
     const user = await this.repo.findOneBy({ id });
     if (!user) throw new UnauthorizedException('유저를 찾을 수 없습니다.');
     if (status === 'approved' && !UsersService.validBizNumber(user.shopBizNumber)) {
-      throw new BadRequestException('사업자등록번호가 없는 계정은 사무장으로 승인할 수 없습니다.');
+      throw new BadRequestException('사업자등록번호가 없는 계정은 대표님으로 승인할 수 없습니다.');
     }
 
-    user.officeStatus = status;
+    user.shopOpenStatus = status;
     if (status === 'approved') {
+      user.shopRole       = 'owner';
       user.shopStatus     = 'approved';
       user.shopApprovedBy = approverId ?? null;
       user.shopApprovedAt = new Date();
+    } else {
+      // 거절·보류로 돌리면 자리도 같이 거둔다 — 안 그러면 승인 취소한 분이 계속 승인한다.
+      if (user.shopRole === 'owner') user.shopRole = 'none';
     }
     return this.repo.save(user);
+  }
+
+  /**
+   * 사무장을 세우거나 내린다 — **대표님만**.
+   *
+   * 대표님이 늘 화면을 보고 계시지는 않는다. 사무실에 상주하는 분이 같이 승인해야
+   * 신청이 하루씩 묵지 않는다. 그렇다고 아무나 올릴 수는 없어서 대표님만 누른다.
+   */
+  async setShopRole(ownerId: number, targetId: number, role: 'manager' | 'none'): Promise<User> {
+    const owner = await this.repo.findOneBy({ id: ownerId });
+    if (!owner || owner.shopRole !== 'owner' || owner.shopStatus !== 'approved') {
+      throw new UnauthorizedException('대표님만 사무장을 세우실 수 있습니다.');
+    }
+    const mine = UsersService.validBizNumber(owner.shopBizNumber);
+    const target = await this.repo.findOneBy({ id: targetId });
+    if (!target) throw new UnauthorizedException('유저를 찾을 수 없습니다.');
+    if (!mine || mine !== UsersService.bizDigits(target.shopBizNumber)) {
+      throw new UnauthorizedException('우리 상사 사람이 아닙니다.');
+    }
+    // 소속이 아직 승인 전인 분을 사무장으로 올리면, 들어오지도 않은 사람이 승인을 한다.
+    if (role === 'manager' && target.shopStatus !== 'approved') {
+      throw new BadRequestException('소속을 먼저 승인해 주세요.');
+    }
+    // 대표님 자리는 여기서 못 바꾼다 — 자기 자신을 내려 상사가 주인 없이 남는다.
+    if (target.shopRole === 'owner') {
+      throw new BadRequestException('대표님 자리는 바꿀 수 없습니다.');
+    }
+    target.shopRole = role;
+    return this.repo.save(target);
   }
 
   /**
@@ -458,7 +504,7 @@ export class UsersService {
       이미 그 상사의 주인인데 '대기'로 떨어뜨리면, 승인해 줄 사람이 자기밖에 없는
       상태로 자기가 잠긴다.
     */
-    if (user.officeStatus === 'approved' && UsersService.bizDigits(user.shopBizNumber) === biz) {
+    if (user.shopRole === 'owner' && UsersService.bizDigits(user.shopBizNumber) === biz) {
       return { shopStatus: user.shopStatus, hasManager: true };
     }
 
@@ -470,16 +516,19 @@ export class UsersService {
     await this.repo.save(user);
 
     /*
-      승인해 줄 사무장이 있는지 알려 준다.
+      승인해 줄 분(대표님·사무장님)이 있는지 알려 준다.
 
       없으면 신청은 올라가 있는데 아무도 안 보는 상태가 된다 — 그게 조용한 실패라,
-      화면에서 "아직 사무장이 등록되지 않은 상사입니다. 카비어가 확인해 드립니다"를
+      화면에서 "아직 대표님이 등록되지 않은 상사입니다. 카비어가 확인해 드립니다"를
       말해 줘야 한다. 그때는 운영팀이 대신 승인한다.
     */
-    const manager = await this.repo.count({
-      where: { officeStatus: 'approved', shopBizNumber: biz },
+    const approvers = await this.repo.count({
+      where: [
+        { shopRole: 'owner', shopBizNumber: biz },
+        { shopRole: 'manager', shopStatus: 'approved', shopBizNumber: biz },
+      ],
     });
-    return { shopStatus: 'pending', hasManager: manager > 0 };
+    return { shopStatus: 'pending', hasManager: approvers > 0 };
   }
 
   /**
@@ -490,10 +539,10 @@ export class UsersService {
    */
   async findShopApplicants(managerId: number): Promise<User[]> {
     const manager = await this.repo.findOneBy({ id: managerId });
-    if (!manager || manager.officeStatus !== 'approved') {
-      throw new UnauthorizedException('사무장으로 승인된 계정만 볼 수 있습니다.');
+    if (!UsersService.canApprove(manager)) {
+      throw new UnauthorizedException('대표님·사무장님만 볼 수 있습니다.');
     }
-    const biz = UsersService.validBizNumber(manager.shopBizNumber);
+    const biz = UsersService.validBizNumber(manager!.shopBizNumber);
     if (!biz) return [];
 
     return this.repo.find({
@@ -521,8 +570,8 @@ export class UsersService {
 
     if (!byOperator) {
       const manager = approverId ? await this.repo.findOneBy({ id: approverId }) : null;
-      if (!manager || manager.officeStatus !== 'approved') {
-        throw new UnauthorizedException('사무장으로 승인된 계정만 할 수 있습니다.');
+      if (!UsersService.canApprove(manager)) {
+        throw new UnauthorizedException('대표님·사무장님만 할 수 있습니다.');
       }
       /*
         남의 상사 신청을 승인하지 못하게 번호를 맞춰 본다.
@@ -530,7 +579,7 @@ export class UsersService {
         이 한 줄이 없으면 승인된 사무장 아무나 다른 상사 사람을 자기 밑으로 끌어올 수
         있다 — 그러면 그쪽 매물이 통째로 열린다.
       */
-      const mine = UsersService.validBizNumber(manager.shopBizNumber);
+      const mine = UsersService.validBizNumber(manager!.shopBizNumber);
       if (!mine || mine !== UsersService.bizDigits(target.shopBizNumber)) {
         throw new UnauthorizedException('우리 상사로 온 신청이 아닙니다.');
       }

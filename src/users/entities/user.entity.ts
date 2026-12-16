@@ -95,13 +95,29 @@ export class User {
   */
 
   /**
-   * 사무장(상사 사무실 관리자) 자격.
+   * 상사를 여는 신청(대표님) 상태.
    *
-   * 'approved' 인 사람의 shopBizNumber 가 **그 상사의 주인**이다. 주인이 있어야
+   * **대표님이 상사를 열고, 직원은 그 상사에 들어온다** — 카비어 비즈와 같은 뼈대다.
+   * 'approved' 인 대표님의 shopBizNumber 가 **그 상사의 주인**이고, 주인이 있어야
    * 그 번호로 들어온 소속 신청을 승인할 사람이 생긴다.
+   *
+   * 사무장은 이 칸을 쓰지 않는다. 직원으로 들어온 뒤 대표님이 shopRole 을 올려 준다 —
+   * 사무장이 스스로 상사를 열 수 있게 두면 대표님 모르게 상사가 하나 더 생긴다.
    */
   @Column({ type: 'varchar', default: 'none' })
-  officeStatus: string; // 'none' | 'pending' | 'approved' | 'rejected'
+  shopOpenStatus: string; // 'none' | 'pending' | 'approved' | 'rejected'
+
+  /**
+   * 상사 안에서의 자리.
+   *
+   * 'owner'(대표)·'manager'(사무장)만 소속 신청을 승인할 수 있다. 비즈가 대표·사무장·
+   * 본부장에게 장부를 여는 것과 같은 결이다(auth/office-manager.ts 의 LEDGER_POSITIONS).
+   *
+   * 사무장을 두는 이유 — 대표님이 늘 화면을 보고 계시지는 않는다. 사무실에 상주하는
+   * 분이 승인해야 신청이 하루씩 묵지 않는다.
+   */
+  @Column({ type: 'varchar', default: 'none' })
+  shopRole: string; // 'none' | 'owner' | 'manager'
 
   /** 소속 상사 승인 상태. 'approved' 전에는 같은 상사 자료가 아무것도 안 열린다. */
   @Column({ type: 'varchar', default: 'none' })

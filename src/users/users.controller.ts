@@ -42,8 +42,8 @@ export class UsersController {
     isExportOnly?: boolean; canConfirmBilling?: boolean; isPurchaseTeam?: boolean;
     dealerLicenseUrl?: string; businessRegUrl?: string; businessNumber?: string; companyName?: string;
     marketingConsent?: boolean;
-    /** 사무장 신청 — 사업자등록증(businessRegUrl)과 함께 온다. 승인은 카비어 운영자가 한다. */
-    officeApply?: boolean; shopBizNumber?: string;
+    /** 상사 개설 신청(대표님) — 사업자등록증(businessRegUrl)과 함께 온다. 승인은 카비어 운영자가 한다. */
+    shopOpenApply?: boolean; shopBizNumber?: string;
   }) {
     return this.svc.register(body);
   }
@@ -190,11 +190,11 @@ export class UsersController {
     return this.svc.findDealers();
   }
 
-  /** 카비어 운영자가 보는 사무장 신청 목록(사업자등록증 확인용). */
-  @Get('office-managers')
+  /** 카비어 운영자가 보는 상사 개설 신청 목록(사업자등록증 확인용). */
+  @Get('shop-owners')
   @UseGuards(InternalKeyGuard)
-  findOfficeManagers() {
-    return this.svc.findOfficeManagers();
+  findShopOwners() {
+    return this.svc.findShopOwners();
   }
 
   /** 카비어 운영팀·개발자가 보는 전체 소속 현황 — 상사를 가리지 않는다. */
@@ -204,11 +204,11 @@ export class UsersController {
     return this.svc.findAllShopMemberships();
   }
 
-  /** 사무장 자격 승인·거절 — 카비어 운영자만. */
-  @Patch(':id/office-status')
+  /** 상사 개설 승인·거절(대표님) — 카비어 운영자만. */
+  @Patch(':id/shop-open-status')
   @UseGuards(InternalKeyGuard)
-  updateOfficeStatus(@Param('id') id: string, @Body() body: { officeStatus: string; approverId?: number }) {
-    return this.svc.updateOfficeStatus(Number(id), body.officeStatus, body.approverId);
+  updateShopOpenStatus(@Param('id') id: string, @Body() body: { shopOpenStatus: string; approverId?: number }) {
+    return this.svc.updateShopOpenStatus(Number(id), body.shopOpenStatus, body.approverId);
   }
 
   /**
@@ -242,12 +242,18 @@ export class UsersController {
        글자가 :id 로 잡혀서 숫자가 아닌 id 로 조회가 돌고, 404 도 아닌 이상한 답이 난다.
   */
 
-  /** 사무장 신청 — 사업자등록증을 올리고 카비어 운영자의 승인을 기다린다. */
-  @Patch(':id/apply-office-manager')
-  applyOfficeManager(@Param('id') id: string, @Body() body: {
+  /** 상사 개설 신청(대표님) — 사업자등록증을 올리고 카비어 운영자의 승인을 기다린다. */
+  @Patch(':id/apply-shop-owner')
+  applyShopOwner(@Param('id') id: string, @Body() body: {
     businessRegUrl?: string; shopBizNumber?: string; companyName?: string;
   }) {
-    return this.svc.applyOfficeManager(Number(id), body);
+    return this.svc.applyShopOwner(Number(id), body);
+  }
+
+  /** 사무장을 세우거나 내린다 — 대표님만. */
+  @Patch(':id/set-shop-role')
+  setShopRole(@Param('id') id: string, @Body() body: { targetId: number; role: 'manager' | 'none' }) {
+    return this.svc.setShopRole(Number(id), Number(body?.targetId), body?.role);
   }
 
   /** 소속 신청 — 사업자등록번호·상호를 적어 올린다. 승인 전에는 아무것도 안 열린다. */
@@ -259,7 +265,7 @@ export class UsersController {
   }
 
   /**
-   * 사무장이 보는 "우리 상사로 온 소속 신청".
+   * 대표님·사무장님이 보는 "우리 상사로 온 소속 신청".
    *
    * 상사 번호는 부르는 사람의 계정에서 읽는다 — 번호를 받으면 아무 번호나 적어 넣고
    * 남의 상사 신청자 명단을 꺼내 볼 수 있다.
@@ -269,7 +275,7 @@ export class UsersController {
     return this.svc.findShopApplicants(Number(id));
   }
 
-  /** 사무장이 소속을 승인·거절한다. 자기 상사 번호와 같은 신청만 된다(서버가 본다). */
+  /** 대표님·사무장님이 소속을 승인·거절한다. 자기 상사 번호와 같은 신청만 된다(서버가 본다). */
   @Patch(':id/review-shop')
   reviewShop(@Param('id') id: string, @Body() body: { targetId: number; action: 'approve' | 'reject' }) {
     return this.svc.reviewShopMembership(Number(id), Number(body?.targetId), body?.action);
