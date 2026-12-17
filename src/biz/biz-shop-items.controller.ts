@@ -1,4 +1,4 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Param, Patch, Query, UseGuards } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { BizCallerGuard } from './biz-caller.guard';
@@ -102,6 +102,8 @@ export class BizShopItemsController {
           `SELECT b.id, b.carNumber, b.carModel, b.carOwner, b.dealerName, b.contact,
                   b.address, b.preferredDateTime, b.status, b.source, b.requestType,
                   b.amount, b.assignedDriverName, b.createdAt,
+                  (SELECT i.photos FROM inspections i
+                    WHERE i.bookingId = b.id ORDER BY i.id DESC LIMIT 1) AS photos,
                   EXISTS(SELECT 1 FROM inspections i WHERE i.bookingId = b.id) AS hasReport
              FROM bookings b
             WHERE REPLACE(REPLACE(IFNULL(b.contact, ''), '-', ''), ' ', '') IN (?)
@@ -119,18 +121,94 @@ export class BizShopItemsController {
       ),
     };
   }
+
+  /**
+   * 우리 상사로 온 소속 신청 — 비즈 대표님·사무장님이 보신다.
+   *
+   * 왜 비즈에서 보게 하나. 상사에서 "우리 직원"을 보는 자리는 비즈다. 소속 승인만
+   * 카비어 대시보드로 가라고 하면, 대표님이 직원 하나 받을 때마다 두 제품을 오가야
+   * 한다 — 게다가 대시보드는 카비어 운영자 화면이라 대표님 것이 아니다.
+   *
+   * 누가 부를 수 있는지는 상사 번호가 가른다. 그 번호는 비즈 서버가 자기 테넌트에서
+   * 읽어서 넘긴다(브라우저 값 금지).
+   */
+  @Get('shop-applicants')
+  async shopApplicants(@Query('bizNumber') bizNumber?: string): Promise<Record<string, unknown>> {
+    const biz = BizShopItemsController.digits(bizNumber);
+    if (biz.length < 10) return { rows: [] };
+
+    const rows = await this.dataSource.query(
+      `SELECT id, name, phone, email, companyName, shopStatus, shopRole, createdAt
+         FROM users
+        WHERE shopStatus = 'pending'
+          AND REPLACE(REPLACE(IFNULL(shopBizNumber, ''), '-', ''), ' ', '') = ?
+        ORDER BY id DESC
+        LIMIT 200`,
+      [biz],
+    );
+    return { rows };
+  }
+
+  /**
+   * 소속 승인·거절 — 비즈 대표님·사무장님이 누르신다.
+   *
+   * ⚠ 상사 번호를 **다시 맞춰 본다.** id 만 받고 넘어가면 남의 상사 신청자 id 를
+   *   적어 넣어 자기 밑으로 끌어올 수 있고, 그러면 그쪽 매물이 통째로 열린다.
+   */
+  @Patch('shop-applicants/:id')
+  async reviewShopApplicant(
+    @Param('id') id: string,
+    @Body() body: { bizNumber?: string; action?: 'approve' | 'reject' },
+  ): Promise<Record<string, unknown>> {
+    const biz = BizShopItemsController.digits(body?.bizNumber);
+    const action = body?.action;
+    if (biz.length < 10) throw new BadRequestException('상사 사업자등록번호가 없습니다.');
+    if (action !== 'approve' && action !== 'reject') {
+      throw new BadRequestException('승인 또는 거절만 할 수 있습니다.');
+    }
+
+    const target = Number(id);
+    const found = await this.dataSource.query(
+      `SELECT id, name FROM users
+        WHERE id = ?
+          AND shopStatus = 'pending'
+          AND REPLACE(REPLACE(IFNULL(shopBizNumber, ''), '-', ''), ' ', '') = ?
+        LIMIT 1`,
+      [target, biz],
+    );
+    if (!found?.length) throw new BadRequestException('우리 상사로 온 신청이 아닙니다.');
+
+    await this.dataSource.query(
+      `UPDATE users
+          SET shopStatus = ?, shopApprovedAt = ?, shopApprovedBy = NULL
+        WHERE id = ?`,
+      [action === 'approve' ? 'approved' : 'rejected', action === 'approve' ? new Date() : null, target],
+    );
+    return { id: target, name: found[0].name, shopStatus: action === 'approve' ? 'approved' : 'rejected' };
+  }
 }
 
-/** 목록 한 줄 — 매물과 검차가 같은 모양이어야 화면이 한 표로 그린다. */
-function toItemRow(r: Record<string, any>) {
-  let photo: string | null = null;
+/**
+ * 사진 꾸러미에서 한 장만.
+ *
+ * store_items 와 inspections 가 모양이 다르다(한쪽은 front/side…, 한쪽은
+ * exterior/wheel…). 둘 다 "칸 이름 → 주소 배열"이라 칸 이름을 몰라도 펼 수 있다.
+ * 글자로 저장돼 있을 수도, 이미 풀려 있을 수도 있어서 양쪽을 다 받는다.
+ */
+function firstPhoto(raw: unknown): string | null {
   try {
-    const p = typeof r.photos === 'string' ? JSON.parse(r.photos) : r.photos;
-    const flat = Object.values(p ?? {}).flat();
-    photo = flat.map(String).filter(Boolean)[0] ?? null;
+    const p = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!p) return null;
+    const flat = Array.isArray(p) ? p : Object.values(p).flat();
+    return flat.map(String).filter(Boolean)[0] ?? null;
   } catch {
-    photo = null;
+    return null;
   }
+}
+
+/** 목록 한 줄 — 매물과 검차가 같은 모양이어야 화면이 한 모양으로 그려진다. */
+function toItemRow(r: Record<string, any>) {
+  const photo = firstPhoto(r.photos);
   return {
     kind: 'item' as const,
     id: r.id,
@@ -173,7 +251,8 @@ function toBookingRow(r: Record<string, any>) {
     transmission: null,
     color: null,
     price: r.amount ?? null,
-    photo: null,
+    // 평가사가 올린 외관 사진 — 그 차의 가장 정확한 모습이다
+    photo: firstPhoto(r.photos),
     ownerName: r.dealerName || r.carOwner || null,
     ownerPhone: r.contact || null,
     status: r.status || null,
