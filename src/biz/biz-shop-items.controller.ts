@@ -24,6 +24,22 @@ export class BizShopItemsController {
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
   /** 하이픈·공백을 떼고 숫자만 — 저장된 글자가 제각각이라 그대로 비교하면 갈린다. */
+  /**
+   * 이 날짜 앞은 안 본다.
+   *
+   * 상사매물이 처음 열렸을 때 목록이 테스트 차로 덮였다. 접수·등록을 연습하던 자리라
+   * 실제로 상사에서 돌릴 차가 아니고, 그런 줄이 열 줄 깔리면 진짜 다섯 대가 묻힌다.
+   * 지우지는 않는다 — 카비어 쪽 기록은 그대로 두고, 이 화면에서만 가린다.
+   * since 를 주면 그 날짜로 바꿔 볼 수 있다.
+   */
+  private static readonly DEFAULT_SINCE = '2026-11-01';
+
+  /** 'YYYY-MM-DD' 만 받는다. 아무 글자나 SQL 에 넣지 않는다. */
+  private static sinceOf(raw?: string): string {
+    const v = (raw ?? '').trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : BizShopItemsController.DEFAULT_SINCE;
+  }
+
   private static digits(v: unknown): string {
     return String(v ?? '').replace(/[^0-9]/g, '');
   }
@@ -32,12 +48,14 @@ export class BizShopItemsController {
   async shopItems(
     @Query('bizNumber') bizNumber?: string,
     @Query('limit') limit?: string,
+    @Query('since') since?: string,
   ): Promise<Record<string, unknown>> {
     const biz = BizShopItemsController.digits(bizNumber);
     // 덜 친 번호로 맞추면 엉뚱한 상사가 걸린다. 빈 칸끼리 묶이는 것도 막는다.
     if (biz.length < 10) return { bizNumber: '', members: [], rows: [] };
 
     const take = Math.min(Math.max(Number(limit) || 300, 1), 1000);
+    const from = BizShopItemsController.sinceOf(since);
 
     /*
       ① 이 상사 사람들.
@@ -74,9 +92,10 @@ export class BizShopItemsController {
          FROM store_items si
          LEFT JOIN users u ON u.id = si.userId
         WHERE si.userId IN (?)
+          AND si.registeredAt >= ?
         ORDER BY si.registeredAt DESC
         LIMIT ${take}`,
-      [ids],
+      [ids, from],
     );
 
     /*
@@ -107,14 +126,16 @@ export class BizShopItemsController {
                   EXISTS(SELECT 1 FROM inspections i WHERE i.bookingId = b.id) AS hasReport
              FROM bookings b
             WHERE REPLACE(REPLACE(IFNULL(b.contact, ''), '-', ''), ' ', '') IN (?)
+              AND b.createdAt >= ?
             ORDER BY b.id DESC
             LIMIT ${take}`,
-          [[...phones]],
+          [[...phones], from],
         )
       : [];
 
     return {
       bizNumber: biz,
+      since: from,
       members: members.map((m) => ({ id: m.id, name: m.name })),
       rows: [...items.map(toItemRow), ...bookings.map(toBookingRow)].sort(
         (a, b) => +new Date(b.at ?? 0) - +new Date(a.at ?? 0),
@@ -195,12 +216,21 @@ export class BizShopItemsController {
  * exterior/wheel…). 둘 다 "칸 이름 → 주소 배열"이라 칸 이름을 몰라도 펼 수 있다.
  * 글자로 저장돼 있을 수도, 이미 풀려 있을 수도 있어서 양쪽을 다 받는다.
  */
+/**
+ * 목록에 쓸 사진 한 장 — 외관 첫 장.
+ *
+ * 전에는 아무 칸이나 먼저 잡아서, 외관을 안 올린 차는 휠이나 엔진룸 사진이 대표로
+ * 걸렸다. 한 줄에 한 장만 보이는 자리에서 그 사진은 어떤 차인지 알려 주지 않는다.
+ * 외관이 없으면 차라리 비워 둔다 — 빈 칸은 "사진 없음"으로 읽히지만, 엔진룸은
+ * 그 차가 원래 그렇게 생긴 줄로 읽힌다.
+ */
 function firstPhoto(raw: unknown): string | null {
   try {
     const p = typeof raw === 'string' ? JSON.parse(raw) : raw;
     if (!p) return null;
-    const flat = Array.isArray(p) ? p : Object.values(p).flat();
-    return flat.map(String).filter(Boolean)[0] ?? null;
+    const ext = Array.isArray(p) ? p : (p as Record<string, unknown>).exterior;
+    if (!Array.isArray(ext)) return null;
+    return ext.map(String).filter(Boolean)[0] ?? null;
   } catch {
     return null;
   }
