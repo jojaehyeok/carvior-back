@@ -204,6 +204,13 @@ export class UsersController {
     return this.svc.findAllShopMemberships();
   }
 
+  /** 카비어 운영자가 자리(대표·사무장)를 세운다 — 대표가 없는 상사를 풀어 주는 길. */
+  @Patch(':id/set-shop-role-by-operator')
+  @UseGuards(InternalKeyGuard)
+  setShopRoleByOperator(@Param('id') id: string, @Body() body: { role: 'owner' | 'manager' | 'none' }) {
+    return this.svc.setShopRoleByOperator(Number(id), body?.role);
+  }
+
   /** 상사 개설 승인·거절(대표님) — 카비어 운영자만. */
   @Patch(':id/shop-open-status')
   @UseGuards(InternalKeyGuard)

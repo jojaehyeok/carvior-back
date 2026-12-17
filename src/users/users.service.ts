@@ -459,6 +459,41 @@ export class UsersService {
    * 대표님이 늘 화면을 보고 계시지는 않는다. 사무실에 상주하는 분이 같이 승인해야
    * 신청이 하루씩 묵지 않는다. 그렇다고 아무나 올릴 수는 없어서 대표님만 누른다.
    */
+  /**
+   * 카비어 운영자가 자리를 세운다 — 대표가 아직 없는 상사를 풀어 주는 길.
+   *
+   * 왜 따로 뒀나. 대표가 되는 길은 회원가입의 "상사 대표" 탭뿐이라, **이미 가입한
+   * 계정은 대표가 될 방법이 없다.** 그러면 그 상사 첫 사람이 영영 막힌다 —
+   * 소속 승인은 대표·사무장만 하는데 대표가 없으니 아무도 승인을 못 하고,
+   * 운영자가 매번 대신 눌러 줘야 한다. 한 번 세워 주면 그 뒤는 상사가 알아서 돈다.
+   *
+   * 대표 자리를 바꾸는 것도 운영자는 할 수 있다. 대표님이 그만두시거나 바뀌는 일이
+   * 실제로 있고, 그때 손댈 사람이 아무도 없으면 상사가 통째로 잠긴다.
+   */
+  async setShopRoleByOperator(targetId: number, role: 'owner' | 'manager' | 'none'): Promise<User> {
+    const target = await this.repo.findOneBy({ id: targetId });
+    if (!target) throw new UnauthorizedException('유저를 찾을 수 없습니다.');
+
+    if (role !== 'none') {
+      // 번호가 없으면 "어느 상사의 대표"인지가 안 정해진다.
+      if (!UsersService.validBizNumber(target.shopBizNumber)) {
+        throw new BadRequestException('사업자등록번호가 없는 계정은 자리를 세울 수 없습니다.');
+      }
+      // 들어오지도 않은 사람이 남을 승인하게 되면 안 된다.
+      if (target.shopStatus !== 'approved') {
+        throw new BadRequestException('소속을 먼저 승인해 주세요.');
+      }
+    }
+
+    target.shopRole = role;
+    // 대표로 세웠으면 상사 개설도 끝난 것으로 본다 — 신청 목록에 계속 남아 있으면
+    // 운영자가 "아직 안 한 건가" 하고 한 번 더 누른다.
+    if (role === 'owner' && target.shopOpenStatus !== 'approved') {
+      target.shopOpenStatus = 'approved';
+    }
+    return this.repo.save(target);
+  }
+
   async setShopRole(ownerId: number, targetId: number, role: 'manager' | 'none'): Promise<User> {
     const owner = await this.repo.findOneBy({ id: ownerId });
     if (!owner || owner.shopRole !== 'owner' || owner.shopStatus !== 'approved') {
