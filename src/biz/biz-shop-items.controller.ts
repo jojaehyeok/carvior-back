@@ -50,6 +50,17 @@ export class BizShopItemsController {
    */
   private static readonly DEFAULT_SINCE = '2026-11-01';
 
+  /**
+   * 끝 날짜 — 한 달치만 볼 때 쓴다.
+   *
+   * 없으면 null 이고, null 이면 조건을 아예 안 건다("그 뒤로 전부"). 기본값을 두지
+   * 않는 까닭: 기본 끝 날짜가 있으면 그 날 이후에 올라온 차가 조용히 사라진다.
+   */
+  private static untilOf(raw?: string): string | null {
+    const v = (raw ?? '').trim();
+    return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null;
+  }
+
   /** 'YYYY-MM-DD' 만 받는다. 아무 글자나 SQL 에 넣지 않는다. */
   private static sinceOf(raw?: string): string {
     const v = (raw ?? '').trim();
@@ -106,6 +117,7 @@ export class BizShopItemsController {
     @Query('bizNumber') bizNumber?: string,
     @Query('limit') limit?: string,
     @Query('since') since?: string,
+    @Query('until') until?: string,
   ): Promise<Record<string, unknown>> {
     const biz = BizShopItemsController.digits(bizNumber);
     // 덜 친 번호로 맞추면 엉뚱한 상사가 걸린다. 빈 칸끼리 묶이는 것도 막는다.
@@ -113,6 +125,16 @@ export class BizShopItemsController {
 
     const take = Math.min(Math.max(Number(limit) || 300, 1), 1000);
     const from = BizShopItemsController.sinceOf(since);
+    const to = BizShopItemsController.untilOf(until);
+    /*
+      끝 날짜는 "그 날까지 포함" 이다.
+
+      registeredAt·createdAt 은 시각까지 있어서 <= '2026-12-31' 로 걸면 그 날 00:00
+      뒤에 올라온 차가 통째로 빠진다 — 한 달치를 보는데 말일이 비어 보인다.
+      그래서 다음 날 0시보다 앞인 것으로 센다.
+    */
+    const itemsUntil = to ? ' AND si.registeredAt < DATE_ADD(?, INTERVAL 1 DAY)' : '';
+    const bookingsUntil = to ? ' AND b.createdAt < DATE_ADD(?, INTERVAL 1 DAY)' : '';
 
     /*
       ① 이 상사 사람들.
@@ -140,10 +162,10 @@ export class BizShopItemsController {
          FROM store_items si
          LEFT JOIN users u ON u.id = si.userId
         WHERE si.userId IN (?)
-          AND si.registeredAt >= ?
+          AND si.registeredAt >= ?${itemsUntil}
         ORDER BY si.registeredAt DESC
         LIMIT ${take}`,
-      [ids, from],
+      to ? [ids, from, to] : [ids, from],
     );
 
     /*
@@ -169,16 +191,17 @@ export class BizShopItemsController {
               -- 취소된 신청은 아예 안 보낸다. 가 본 사람이 없으니 차 사진도 값도
               -- 없고, "우리 상사에 뭐가 있나" 를 보는 목록에서는 줄만 차지한다.
               -- 취소 기록 자체는 카비어 쪽에 그대로 남는다.
-              AND b.status <> 'CANCELLED'
+              AND b.status <> 'CANCELLED'${bookingsUntil}
             ORDER BY b.id DESC
             LIMIT ${take}`,
-          [[...phones], from],
+          to ? [[...phones], from, to] : [[...phones], from],
         )
       : [];
 
     return {
       bizNumber: biz,
       since: from,
+      until: to,
       members: members.map((m) => ({ id: m.id, name: m.name })),
       rows: [...items.map(toItemRow), ...bookings.map(toBookingRow)].sort(
         (a, b) => +new Date(b.at ?? 0) - +new Date(a.at ?? 0),
