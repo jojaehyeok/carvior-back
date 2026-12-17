@@ -85,6 +85,16 @@ export class StoreItem {
   @Column({ default: 'active' })
   status: string;
 
+  /**
+   * 판매완료로 바꾸기 **전** 상태 — 되돌릴 때 여기로 돌아간다.
+   *
+   * 비즈 상사매물에서 상사가 직접 판매완료를 누른다. 되돌리기를 'active' 로
+   * 일괄 복구하면 아직 검토 중이던(pending) 매물이 되돌리기 한 번에 게시된다 —
+   * 누른 사람은 되돌렸다고만 생각하는데 차가 전체매물에 올라가 있다.
+   */
+  @Column({ type: 'varchar', nullable: true })
+  soldBackTo: string | null;
+
   @Column({ default: false })
   hidePrice: boolean;
 

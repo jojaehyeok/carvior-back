@@ -1,4 +1,16 @@
-import { BadRequestException, Body, Controller, Get, Param, Patch, Query, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  NotFoundException,
+  Param,
+  Patch,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { BizCallerGuard } from './biz-caller.guard';
@@ -40,6 +52,47 @@ export class BizShopItemsController {
     return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : BizShopItemsController.DEFAULT_SINCE;
   }
 
+  /**
+   * 이 상사의 **승인된** 소속 — 손대도 되는 범위를 정하는 자리.
+   *
+   * 비즈에서 누르는 버튼이 카비어의 실제 매물을 바꾸기 시작했으니, "우리 상사 차가
+   * 맞나"를 매번 여기서 다시 묻는다. 브라우저가 보낸 id 를 믿고 바꾸면 남의 상사
+   * 매물을 내릴 수 있다.
+   */
+  private async approvedMembers(biz: string): Promise<{
+    rows: { id: number; name: string; phone: string; altPhones: unknown }[];
+    ids: number[];
+    phones: Set<string>;
+  }> {
+    const rows: { id: number; name: string; phone: string; altPhones: unknown }[] =
+      await this.dataSource.query(
+        `SELECT id, name, phone, altPhones
+           FROM users
+          WHERE shopStatus = 'approved'
+            AND REPLACE(REPLACE(IFNULL(shopBizNumber, ''), '-', ''), ' ', '') = ?`,
+        [biz],
+      );
+
+    const phones = new Set<string>();
+    for (const m of rows) {
+      const p = BizShopItemsController.digits(m.phone);
+      if (p.length >= 10) phones.add(p);
+      const alt = Array.isArray(m.altPhones) ? m.altPhones : [];
+      for (const a of alt) {
+        const d = BizShopItemsController.digits(a);
+        if (d.length >= 10) phones.add(d);
+      }
+    }
+    return { rows, ids: rows.map((m) => m.id), phones };
+  }
+
+  /** 번호를 깎고, 덜 친 번호는 거절한다. 바꾸는 자리에서는 빈 칸끼리 묶이면 사고가 난다. */
+  private static requireBiz(raw?: string): string {
+    const biz = BizShopItemsController.digits(raw);
+    if (biz.length < 10) throw new BadRequestException('상사 사업자등록번호가 없습니다.');
+    return biz;
+  }
+
   private static digits(v: unknown): string {
     return String(v ?? '').replace(/[^0-9]/g, '');
   }
@@ -63,17 +116,8 @@ export class BizShopItemsController {
       승인된 소속만 본다. 번호만 같고 승인 전인 분을 넣으면, 신청만 해 두면 남의 상사
       매물이 보이는 꼴이 된다 — 승인이라는 절차를 둔 이유가 없어진다.
     */
-    const members: { id: number; name: string; phone: string; altPhones: unknown }[] =
-      await this.dataSource.query(
-        `SELECT id, name, phone, altPhones
-           FROM users
-          WHERE shopStatus = 'approved'
-            AND REPLACE(REPLACE(IFNULL(shopBizNumber, ''), '-', ''), ' ', '') = ?`,
-        [biz],
-      );
+    const { rows: members, ids, phones } = await this.approvedMembers(biz);
     if (!members.length) return { bizNumber: biz, members: [], rows: [] };
-
-    const ids = members.map((m) => m.id);
 
     /*
       ② 매물 — 그분들이 올린 것.
@@ -105,17 +149,6 @@ export class BizShopItemsController {
       같은 방법으로 번호를 맞춘다 — 가입 번호(phone)와 본인 확인한 번호(altPhones).
       번호를 못 맞추면 안 보일 뿐이고, 남의 건이 섞이지는 않는다.
     */
-    const phones = new Set<string>();
-    for (const m of members) {
-      const p = BizShopItemsController.digits(m.phone);
-      if (p.length >= 10) phones.add(p);
-      const alt = Array.isArray(m.altPhones) ? m.altPhones : [];
-      for (const a of alt) {
-        const d = BizShopItemsController.digits(a);
-        if (d.length >= 10) phones.add(d);
-      }
-    }
-
     const bookings = phones.size
       ? await this.dataSource.query(
           `SELECT b.id, b.carNumber, b.carModel, b.carOwner, b.dealerName, b.contact,
@@ -141,6 +174,165 @@ export class BizShopItemsController {
         (a, b) => +new Date(b.at ?? 0) - +new Date(a.at ?? 0),
       ),
     };
+  }
+
+
+  /**
+   * 판매완료 표시 — 상사에서 바로 누른다.
+   *
+   * 전에는 이 자리가 카비어 쪽에만 있어서, 상사에서 차를 팔고 나면 카비어 담당자에게
+   * 연락해야 목록이 맞았다. 그 사이에 판 차가 계속 "판매중"으로 떠 있었다.
+   *
+   * 되돌릴 수 있어야 한다. 그래서 **바꾸기 전 상태를 적어 두고**(soldBackTo) 되돌릴
+   * 때 그 값으로 돌린다. 'active' 로 일괄 복구하면, 아직 검토 중이던(pending) 매물이
+   * 되돌리기 한 번에 게시돼 버린다 — 누른 사람은 되돌렸다고만 생각한다.
+   */
+  @Patch('shop-items/:id/sold')
+  async markSold(
+    @Param('id') id: string,
+    @Body() body: { bizNumber?: string; sold?: boolean },
+  ): Promise<Record<string, unknown>> {
+    const biz = BizShopItemsController.requireBiz(body?.bizNumber);
+    const itemId = Number(id);
+    if (!Number.isInteger(itemId) || itemId <= 0) throw new BadRequestException('매물을 찾을 수 없습니다.');
+
+    const { ids } = await this.approvedMembers(biz);
+    if (!ids.length) throw new ForbiddenException('승인된 소속이 없습니다.');
+
+    const [item] = await this.dataSource.query(
+      `SELECT id, userId, status, soldBackTo, titleKo FROM store_items WHERE id = ? LIMIT 1`,
+      [itemId],
+    );
+    if (!item) throw new NotFoundException('매물을 찾을 수 없습니다.');
+    if (!ids.includes(Number(item.userId))) {
+      throw new ForbiddenException('우리 상사 매물이 아닙니다.');
+    }
+
+    const sold = body?.sold !== false;
+    if (sold) {
+      if (item.status === 'sold') return { id: itemId, status: 'sold', changed: false };
+      // 이미 내려간 차(종료·숨김)를 판매완료로 올리면 왜 내려갔는지가 지워진다
+      if (item.status !== 'active' && item.status !== 'pending') {
+        throw new BadRequestException('판매중이거나 검토중인 매물만 판매완료로 바꿀 수 있습니다.');
+      }
+      await this.dataSource.query(
+        `UPDATE store_items SET status = 'sold', soldBackTo = ? WHERE id = ?`,
+        [item.status, itemId],
+      );
+      return { id: itemId, status: 'sold', changed: true };
+    }
+
+    if (item.status !== 'sold') return { id: itemId, status: item.status, changed: false };
+    const back = item.soldBackTo === 'active' || item.soldBackTo === 'pending' ? item.soldBackTo : 'pending';
+    await this.dataSource.query(
+      `UPDATE store_items SET status = ?, soldBackTo = NULL WHERE id = ?`,
+      [back, itemId],
+    );
+    return { id: itemId, status: back, changed: true };
+  }
+
+  /**
+   * 검차 끝난 차를 매물로 올린다.
+   *
+   * 값은 진단에서 끌어온다 — 차명·주행·색상·사진을 평가사가 이미 적어 두었는데 상사가
+   * 다시 치게 하면 두 곳이 어긋난다. 사람이 적을 것은 **판매가와 연락처**뿐이고,
+   * 진단에 없는 연식은 받아 두면 받고 없으면 비운다.
+   *
+   * ⚠ 바로 게시하지 않는다(status='pending'). 비즈에서 누른 것이 그 순간 전체매물에
+   *   올라가면 되돌릴 방법이 없다. carvior.store 의 셀프등록도 같은 자리에서 멈춘다.
+   */
+  @Post('shop-items/from-booking')
+  async listFromBooking(
+    @Body()
+    body: {
+      bizNumber?: string;
+      bookingId?: number;
+      priceManWon?: number;
+      contact?: string;
+      year?: number;
+      mileage?: number;
+    },
+  ): Promise<Record<string, unknown>> {
+    const biz = BizShopItemsController.requireBiz(body?.bizNumber);
+    const bookingId = Number(body?.bookingId);
+    if (!Number.isInteger(bookingId) || bookingId <= 0) throw new BadRequestException('검차 건을 찾을 수 없습니다.');
+
+    const price = Number(body?.priceManWon);
+    if (!Number.isFinite(price) || price <= 0) throw new BadRequestException('판매가를 적어 주세요.');
+
+    const contact = (body?.contact ?? '').trim();
+    if (BizShopItemsController.digits(contact).length < 10) {
+      throw new BadRequestException('연락처를 적어 주세요.');
+    }
+
+    const { rows: members, phones } = await this.approvedMembers(biz);
+    if (!phones.size) throw new ForbiddenException('승인된 소속이 없습니다.');
+
+    const [booking] = await this.dataSource.query(
+      `SELECT id, carNumber, carModel, contact, status FROM bookings WHERE id = ? LIMIT 1`,
+      [bookingId],
+    );
+    if (!booking) throw new NotFoundException('검차 건을 찾을 수 없습니다.');
+
+    const bookingPhone = BizShopItemsController.digits(booking.contact);
+    if (!phones.has(bookingPhone)) throw new ForbiddenException('우리 상사 검차 건이 아닙니다.');
+    if (booking.status !== 'COMPLETED') {
+      throw new BadRequestException('진단이 끝난 차만 매물로 올릴 수 있습니다.');
+    }
+
+    // 두 번 눌러서 같은 차가 두 줄로 깔리는 것을 막는다
+    const [dup] = await this.dataSource.query(
+      `SELECT id FROM store_items WHERE bookingId = ? LIMIT 1`,
+      [bookingId],
+    );
+    if (dup) throw new BadRequestException('이미 매물로 올라간 차입니다.');
+
+    const [insp] = await this.dataSource.query(
+      `SELECT carModel, mileage, color, photos FROM inspections
+        WHERE bookingId = ? ORDER BY id DESC LIMIT 1`,
+      [bookingId],
+    );
+
+    // 그 번호로 신청하신 분을 매물 주인으로 단다 — 안 달면 그분 마이페이지에서 사라진다
+    const owner = members.find((m) => {
+      if (BizShopItemsController.digits(m.phone) === bookingPhone) return true;
+      const alt = Array.isArray(m.altPhones) ? m.altPhones : [];
+      return alt.some((a) => BizShopItemsController.digits(a) === bookingPhone);
+    });
+
+    const title = (insp?.carModel ?? booking.carModel ?? '').trim() || null;
+    const mileage = Number(body?.mileage) > 0 ? Number(body.mileage) : (Number(insp?.mileage) || null);
+    const year = Number(body?.year) > 1900 ? Number(body.year) : null;
+    const won = Math.round(price * 10000);
+
+    const result = await this.dataSource.query(
+      `INSERT INTO store_items
+         (bookingId, carNumber, titleKo, year, mileage, color, colorKo, accident,
+          listingType, askingPrice, priceKRW, hidePrice, status, saleStage,
+          photos, selfRegistered, hasReport, inspectedAt, registeredAt,
+          userId, sellerContact, adminMemo)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0,
+               'personal', ?, ?, 0, 'pending', 'bidding',
+               ?, 1, 1, NOW(), NOW(),
+               ?, ?, ?)`,
+      [
+        bookingId,
+        booking.carNumber ?? null,
+        title,
+        year,
+        mileage,
+        insp?.color ?? null,
+        insp?.color ?? null,
+        won,
+        won,
+        typeof insp?.photos === 'string' ? insp.photos : JSON.stringify(insp?.photos ?? null),
+        owner?.id ?? null,
+        contact,
+        `[상사등록] 비즈 상사매물에서 올림 / 연락처:${contact}`,
+      ],
+    );
+
+    return { id: Number(result?.insertId) || null, status: 'pending' };
   }
 
   /**
