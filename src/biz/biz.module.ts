@@ -9,6 +9,7 @@ import { BizHandoffController } from './biz-handoff.controller';
 import { BizLookupController } from './biz-lookup.controller';
 import { BizShopItemsController } from './biz-shop-items.controller';
 import { BizService } from './biz.service';
+import { SaleListingsModule } from '../sale-listings/sale-listings.module';
 
 @Module({
   imports: [
@@ -24,6 +25,10 @@ import { BizService } from './biz.service';
     JwtModule.registerAsync({
       useFactory: () => ({ secret: process.env.JWT_SECRET }),
     }),
+    // 상사에서 "스마트옥션에 올리기" 를 누르면 마이페이지와 **같은 함수**를 탄다.
+    // 출품 규칙(차주 동의·중복 출품 금지·입찰 기간)을 여기에 베껴 쓰면 두 벌이
+    // 되고, 한쪽만 고치는 날이 반드시 온다.
+    SaleListingsModule,
   ],
   controllers: [
     BizAdminController,

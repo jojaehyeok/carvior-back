@@ -14,6 +14,7 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { BizCallerGuard } from './biz-caller.guard';
+import { SaleListingsService } from '../sale-listings/sale-listings.service';
 
 /**
  * 비즈의 "상사매물" 화면이 읽는 자리.
@@ -33,7 +34,10 @@ import { BizCallerGuard } from './biz-caller.guard';
 @Controller('v1/internal/biz')
 @UseGuards(BizCallerGuard)
 export class BizShopItemsController {
-  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly saleListings: SaleListingsService,
+  ) {}
 
   /** 하이픈·공백을 떼고 숫자만 — 저장된 글자가 제각각이라 그대로 비교하면 갈린다. */
   /**
@@ -156,10 +160,16 @@ export class BizShopItemsController {
                   b.amount, b.assignedDriverName, b.createdAt,
                   (SELECT i.photos FROM inspections i
                     WHERE i.bookingId = b.id ORDER BY i.id DESC LIMIT 1) AS photos,
+                  (SELECT v.saleStatus FROM vehicles v
+                    WHERE v.carNumber = b.carNumber LIMIT 1) AS saleStatus,
                   EXISTS(SELECT 1 FROM inspections i WHERE i.bookingId = b.id) AS hasReport
              FROM bookings b
             WHERE REPLACE(REPLACE(IFNULL(b.contact, ''), '-', ''), ' ', '') IN (?)
               AND b.createdAt >= ?
+              -- 취소된 신청은 아예 안 보낸다. 가 본 사람이 없으니 차 사진도 값도
+              -- 없고, "우리 상사에 뭐가 있나" 를 보는 목록에서는 줄만 차지한다.
+              -- 취소 기록 자체는 카비어 쪽에 그대로 남는다.
+              AND b.status <> 'CANCELLED'
             ORDER BY b.id DESC
             LIMIT ${take}`,
           [[...phones], from],
@@ -232,14 +242,17 @@ export class BizShopItemsController {
   }
 
   /**
-   * 검차 끝난 차를 매물로 올린다.
+   * 검차 끝난 차를 스마트옥션에 출품한다.
    *
-   * 값은 진단에서 끌어온다 — 차명·주행·색상·사진을 평가사가 이미 적어 두었는데 상사가
-   * 다시 치게 하면 두 곳이 어긋난다. 사람이 적을 것은 **판매가와 연락처**뿐이고,
-   * 진단에 없는 연식은 받아 두면 받고 없으면 비운다.
+   * 처음엔 개인 매물(store_items)로 올렸는데, 상사에서 올리는 차는 딜러에게 파는
+   * 차다 — 개인 정찰제 자리가 아니다. 그래서 마이페이지의 "스마트옥션 출품" 과
+   * **같은 함수**를 탄다(SaleListingsService.createSelfServiceListing).
    *
-   * ⚠ 바로 게시하지 않는다(status='pending'). 비즈에서 누른 것이 그 순간 전체매물에
-   *   올라가면 되돌릴 방법이 없다. carvior.store 의 셀프등록도 같은 자리에서 멈춘다.
+   * 출품 규칙을 여기에 베껴 쓰지 않는 까닭: 차주 동의·중복 출품 금지·입찰 기간이
+   * 그 안에 들어 있다. 두 벌이 되면 한쪽만 고치는 날이 온다.
+   *
+   * ⚠ 출품된 차는 상사매물에 **매물 줄로 생기지 않는다**. 스마트옥션은 매물과
+   *   다른 표(sale_listings)라서 그렇다. 대신 그 검차 줄에 "출품됨" 이 붙는다.
    */
   @Post('shop-items/from-booking')
   async listFromBooking(
@@ -249,8 +262,6 @@ export class BizShopItemsController {
       bookingId?: number;
       priceManWon?: number;
       contact?: string;
-      year?: number;
-      mileage?: number;
     },
   ): Promise<Record<string, unknown>> {
     const biz = BizShopItemsController.requireBiz(body?.bizNumber);
@@ -258,7 +269,7 @@ export class BizShopItemsController {
     if (!Number.isInteger(bookingId) || bookingId <= 0) throw new BadRequestException('검차 건을 찾을 수 없습니다.');
 
     const price = Number(body?.priceManWon);
-    if (!Number.isFinite(price) || price <= 0) throw new BadRequestException('판매가를 적어 주세요.');
+    if (!Number.isFinite(price) || price <= 0) throw new BadRequestException('희망가를 적어 주세요.');
 
     const contact = (body?.contact ?? '').trim();
     if (BizShopItemsController.digits(contact).length < 10) {
@@ -277,62 +288,27 @@ export class BizShopItemsController {
     const bookingPhone = BizShopItemsController.digits(booking.contact);
     if (!phones.has(bookingPhone)) throw new ForbiddenException('우리 상사 검차 건이 아닙니다.');
     if (booking.status !== 'COMPLETED') {
-      throw new BadRequestException('진단이 끝난 차만 매물로 올릴 수 있습니다.');
+      throw new BadRequestException('진단이 끝난 차만 출품할 수 있습니다.');
+    }
+    if (!(booking.carNumber ?? '').trim()) {
+      throw new BadRequestException('차량번호가 없는 건은 출품할 수 없습니다.');
     }
 
-    // 두 번 눌러서 같은 차가 두 줄로 깔리는 것을 막는다
-    const [dup] = await this.dataSource.query(
-      `SELECT id FROM store_items WHERE bookingId = ? LIMIT 1`,
-      [bookingId],
-    );
-    if (dup) throw new BadRequestException('이미 매물로 올라간 차입니다.');
-
-    const [insp] = await this.dataSource.query(
-      `SELECT carModel, mileage, color, photos FROM inspections
-        WHERE bookingId = ? ORDER BY id DESC LIMIT 1`,
-      [bookingId],
-    );
-
-    // 그 번호로 신청하신 분을 매물 주인으로 단다 — 안 달면 그분 마이페이지에서 사라진다
+    // 그 번호로 신청하신 분 이름을 차주로 단다 — 없으면 접수 때 적힌 차명이라도 쓴다
     const owner = members.find((m) => {
       if (BizShopItemsController.digits(m.phone) === bookingPhone) return true;
       const alt = Array.isArray(m.altPhones) ? m.altPhones : [];
       return alt.some((a) => BizShopItemsController.digits(a) === bookingPhone);
     });
 
-    const title = (insp?.carModel ?? booking.carModel ?? '').trim() || null;
-    const mileage = Number(body?.mileage) > 0 ? Number(body.mileage) : (Number(insp?.mileage) || null);
-    const year = Number(body?.year) > 1900 ? Number(body.year) : null;
-    const won = Math.round(price * 10000);
-
-    const result = await this.dataSource.query(
-      `INSERT INTO store_items
-         (bookingId, carNumber, titleKo, year, mileage, color, colorKo, accident,
-          listingType, askingPrice, priceKRW, hidePrice, status, saleStage,
-          photos, selfRegistered, hasReport, inspectedAt, registeredAt,
-          userId, sellerContact, adminMemo)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0,
-               'personal', ?, ?, 0, 'pending', 'bidding',
-               ?, 1, 1, NOW(), NOW(),
-               ?, ?, ?)`,
-      [
-        bookingId,
-        booking.carNumber ?? null,
-        title,
-        year,
-        mileage,
-        insp?.color ?? null,
-        insp?.color ?? null,
-        won,
-        won,
-        typeof insp?.photos === 'string' ? insp.photos : JSON.stringify(insp?.photos ?? null),
-        owner?.id ?? null,
-        contact,
-        `[상사등록] 비즈 상사매물에서 올림 / 연락처:${contact}`,
-      ],
+    const listing = await this.saleListings.createSelfServiceListing(
+      String(booking.carNumber).trim(),
+      owner?.name ?? booking.carModel ?? '',
+      contact,
+      Math.round(price * 10000),
     );
 
-    return { id: Number(result?.insertId) || null, status: 'pending' };
+    return { listingId: listing.id, carNumber: booking.carNumber, listed: true };
   }
 
   /**
